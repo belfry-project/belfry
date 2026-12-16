@@ -33,9 +33,6 @@ Job events and live output
 ``EVENT_STDOUT_MAX_BYTES_DISPLAY`` (default 1024), ``MAX_EVENT_RES_DATA`` (default 700000)
    The size of the output of an event that is stored for display, and of the result data of an Ansible module; beyond this the value is truncated.
 
-``LOCAL_STDOUT_EXPIRE_TIME`` (default 2592000 seconds, 30 days)
-   How long the standard output of a job is kept as a file before it is removed (it can be created again when you download the output).
-
 Scheduling many jobs
 --------------------
 
