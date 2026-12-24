@@ -1,0 +1,104 @@
+"""Parts shared by all external login plugins (OIDC now, SAML later). Modules starting with `_` are not loaded as plugins."""
+
+from urllib.parse import urljoin, urlsplit
+
+from django.conf import settings
+from django.urls import reverse
+from django.utils.translation import gettext_lazy as _
+from rest_framework.serializers import ValidationError
+
+from ansible_base.authentication.authenticator_plugins.base import AbstractAuthenticatorPlugin, BaseAuthenticatorConfiguration
+from ansible_base.authentication.authenticator_plugins.utils import generate_authenticator_slug
+from ansible_base.authentication.social_auth import SocialAuthMixin
+from ansible_base.lib.serializers.fields import BooleanField, CharField, URLField
+
+
+def allow_insecure_http():
+    return bool(getattr(settings, 'EXTERNAL_AUTH_ALLOW_INSECURE_HTTP', False))
+
+
+def check_https(name, value):
+    """Only https URLs, except when the (development only) setting EXTERNAL_AUTH_ALLOW_INSECURE_HTTP is on."""
+    if not value:
+        return value
+    scheme = urlsplit(value).scheme
+    if scheme != 'https' and not (scheme == 'http' and allow_insecure_http()):
+        raise ValidationError({name: _('This URL must start with https://.')})
+    return value
+
+
+def callback_url_for(slug):
+    """The URL the identity provider sends the user back to, built from TOWER_URL_BASE so it is https behind a proxy."""
+    base = str(getattr(settings, 'TOWER_URL_BASE', '') or '').rstrip('/') + '/'
+    return urljoin(base, reverse('social:complete', kwargs={'backend': slug}).lstrip('/'))
+
+
+class ExternalLoginConfiguration(BaseAuthenticatorConfiguration):
+    # Raw pass-through settings would allow switching off token checks, so this schema does not offer them.
+    ADDITIONAL_UNVERIFIED_ARGS = None
+
+    CALLBACK_URL = URLField(
+        help_text=_('Enter this URL as the redirect (reply) URL in the identity provider. Filled in automatically from the Belfry URL when left empty.'),
+        required=False,
+        allow_null=True,
+        ui_field_label=_('Callback URL'),
+    )
+    LINK_EXISTING_USERS = BooleanField(
+        help_text=_(
+            'Off (recommended): the first login always creates a new user. On: a first login may take over ONE existing user with the same '
+            'username or email, but only if that user has no password, is not a superuser or system auditor and is not linked to another login method. '
+            'Meant for sites that migrate users created by an earlier single sign-on setup.'
+        ),
+        default=False,
+        required=False,
+        ui_field_label=_('Link to existing users without a password'),
+    )
+    GROUPS_CLAIM = CharField(
+        help_text=_('Name of the claim that holds the user groups, used by authenticator maps with a group trigger.'),
+        required=False,
+        allow_null=True,
+        ui_field_label=_('Groups claim'),
+    )
+
+
+class ExternalLoginMixin(SocialAuthMixin):
+    """Behaviour every external login plugin has in common, independent of the protocol."""
+
+    category = 'sso'
+    # Is the email address of this provider controlled by the organisation (tenant admins) so that it may be used to find
+    # an existing user when LINK_EXISTING_USERS is on? If False, the provider must say email_verified = true.
+    EMAIL_TRUSTED = False
+
+    def check_login_claims(self):
+        """Raise ExternalLoginError for a login that must be refused although the token itself is valid."""
+
+    def identity_issuer(self):
+        """Stable name of the identity source (issuer, entity id). Stored with the link; a change blocks logins."""
+        return None
+
+    def validate(self, serializer, data):
+        """Create time: slug and callback URL. The callback is built from TOWER_URL_BASE, not from the request host."""
+        if serializer.instance and 'configuration' not in data:
+            return data
+        configuration = data['configuration']
+        if serializer.instance:
+            slug = serializer.instance.slug
+        else:
+            data['slug'] = generate_authenticator_slug(data.get('slug'))
+            slug = data['slug']
+        if not configuration.get('CALLBACK_URL'):
+            configuration['CALLBACK_URL'] = callback_url_for(slug)
+        check_https('CALLBACK_URL', configuration['CALLBACK_URL'])
+        return data
+
+    def get_user_groups(self, extra_groups=None):
+        return extra_groups or []
+
+    @property
+    def groups_claim(self):
+        return self.setting('GROUPS_CLAIM') or self.DEFAULT_GROUPS_CLAIM
+
+    DEFAULT_GROUPS_CLAIM = 'groups'
+
+
+__all__ = ['AbstractAuthenticatorPlugin', 'ExternalLoginConfiguration', 'ExternalLoginMixin', 'callback_url_for', 'check_https']

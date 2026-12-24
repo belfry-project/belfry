@@ -1,0 +1,46 @@
+"""Settings that must be applied after the django-ansible-base settings factory has run.
+
+The factory overwrites SOCIAL_AUTH_PIPELINE and adds its own middleware and REST authentication classes when
+`ansible_base.authentication` is installed, so overrides in defaults.py would be lost.
+"""
+
+PIPELINE = (
+    'social_core.pipeline.social_auth.social_details',
+    'social_core.pipeline.social_auth.social_uid',
+    'social_core.pipeline.social_auth.auth_allowed',
+    'awx.external_auth.pipeline.check_authenticator_enabled',
+    'awx.external_auth.pipeline.check_login_claims',
+    'awx.external_auth.pipeline.lookup_link',
+    'awx.external_auth.pipeline.resolve_user',
+    'social_core.pipeline.social_auth.associate_user',
+    'awx.external_auth.pipeline.sync_profile',
+    'ansible_base.authentication.social_auth.capture_oauth_email_pipeline',
+    'social_core.pipeline.social_auth.load_extra_data',
+    'awx.external_auth.pipeline.apply_maps',
+)
+
+DAB_EXCEPTION_MIDDLEWARE = 'ansible_base.authentication.middleware.SocialExceptionHandlerMiddleware'
+OWN_EXCEPTION_MIDDLEWARE = 'awx.external_auth.middleware.ExternalLoginMiddleware'
+DAB_REST_CLASSES = (
+    'ansible_base.authentication.session.SessionAuthentication',
+    'ansible_base.authentication.bearer_authentication.BearerAuthentication',
+)
+
+
+def apply_external_auth_settings(dynaconf):
+    if 'ansible_base.authentication' not in dynaconf.get('INSTALLED_APPS', []):
+        return
+    dynaconf.set('SOCIAL_AUTH_PIPELINE', PIPELINE)
+
+    middleware = [OWN_EXCEPTION_MIDDLEWARE if m == DAB_EXCEPTION_MIDDLEWARE else m for m in dynaconf.get('MIDDLEWARE')]
+    dynaconf.set('MIDDLEWARE', middleware)
+
+    # Belfry keeps its own session and basic authentication for the REST API; the library's session class and its bearer
+    # dispatcher (API authenticators, OAuth2) are not used, so the API behaves exactly as before for existing installs.
+    rest = dict(dynaconf.get('REST_FRAMEWORK'))
+    rest['DEFAULT_AUTHENTICATION_CLASSES'] = tuple(c for c in rest.get('DEFAULT_AUTHENTICATION_CLASSES', ()) if c not in DAB_REST_CLASSES)
+    dynaconf.set('REST_FRAMEWORK', rest)
+
+    # The session lasts SESSION_COOKIE_AGE like a password login, not as long as the access token of the provider.
+    dynaconf.set('SOCIAL_AUTH_SESSION_EXPIRATION', False)
+    dynaconf.set('SOCIAL_AUTH_SANITIZE_REDIRECTS', True)

@@ -1,0 +1,81 @@
+"""Login refusals with a stable machine readable code.
+
+The code ends up in the error redirect (`/?auth_failed=<code>`), so the UI can show a text without parsing English.
+Messages never contain claim values or secrets.
+"""
+
+from django.utils.translation import gettext_lazy as _
+from social_core.exceptions import AuthException
+
+
+SESSION_KEY = 'external_login_error'
+
+
+class ExternalLoginError(AuthException):
+    code = 'login_refused'
+    default_message = _('Login was refused.')
+
+    def __init__(self, backend=None, message=None):
+        super().__init__(backend, str(message or self.default_message))
+        self.message = str(message or self.default_message)
+        # AnsibleBaseAuth swallows exceptions raised in the pipeline, so remember the reason in the session; the
+        # login middleware puts it into the error redirect.
+        strategy = getattr(backend, 'strategy', None)
+        if strategy is not None:
+            try:
+                strategy.session_set(SESSION_KEY, self.code)
+            except Exception:  # no session available (tests, shell)
+                pass
+
+
+class AuthenticatorDisabled(ExternalLoginError):
+    code = 'authenticator_disabled'
+    default_message = _('This login method is disabled.')
+
+
+class InvalidIdentityToken(ExternalLoginError):
+    code = 'invalid_token'
+    default_message = _('The identity provider sent a token that could not be accepted.')
+
+
+class WrongTenant(ExternalLoginError):
+    code = 'wrong_tenant'
+    default_message = _('The login does not belong to the configured tenant.')
+
+
+class GroupsOverage(ExternalLoginError):
+    code = 'groups_overage'
+    default_message = _(
+        'The user is a member of too many groups for the identity provider to include them in the token. '
+        'Login is refused so that no roles are removed by mistake. Restrict the groups sent to this application in the identity provider.'
+    )
+
+
+class InactiveUser(ExternalLoginError):
+    code = 'inactive_user'
+    default_message = _('This account is disabled.')
+
+
+class AccessDenied(ExternalLoginError):
+    code = 'access_denied'
+    default_message = _('Access was denied by the rules of this login method.')
+
+
+class IdentityChanged(ExternalLoginError):
+    code = 'identity_changed'
+    default_message = _('The identity provider settings changed since this user last logged in; an administrator has to check the link.')
+
+
+class ProviderUnavailable(ExternalLoginError):
+    code = 'provider_unavailable'
+    default_message = _('The identity provider could not be reached.')
+
+
+class AccountConflict(ExternalLoginError):
+    code = 'account_conflict'
+    default_message = _('The account could not be created.')
+
+
+class ProviderMisconfigured(ExternalLoginError):
+    code = 'provider_misconfigured'
+    default_message = _('The identity provider answered with data that does not match the configured issuer.')

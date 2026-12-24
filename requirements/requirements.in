@@ -64,6 +64,8 @@ sqlparse>=0.6.1
 redis[hiredis]>=7.0  # requires 7.0+ for retry functionality on connection errors
 requests
 slack-sdk
+social-auth-app-django==5.4.1  # external login (OIDC); same pin as django-ansible-base's authentication extra, which is not installed (no LDAP/SAML packages)
+social-auth-core>=5.1.1,<6  # idem
 twilio
 twisted[tls]>=24.7.0  # CVE-2024-41810
 urllib3>=2.8.0

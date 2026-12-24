@@ -28,6 +28,11 @@ DYNACONF = factory(
     settings_files=["defaults.py"],
 )
 
+# External login (OIDC): replace what the django-ansible-base factory configured for ansible_base.authentication
+from awx.external_auth.settings import apply_external_auth_settings  # noqa: E402
+
+apply_external_auth_settings(DYNACONF)
+
 # Store snapshot before loading any custom config file
 DYNACONF.set(
     "DEFAULTS_SNAPSHOT",

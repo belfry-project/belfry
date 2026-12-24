@@ -9,7 +9,7 @@ import urllib.parse
 from pathlib import Path, PurePosixPath
 
 from django.conf import settings
-from django.contrib.auth import logout
+from django.contrib.auth import BACKEND_SESSION_KEY, logout
 from django.db.migrations.recorder import MigrationRecorder
 from django.db import connection
 from django.shortcuts import redirect
@@ -92,6 +92,10 @@ class DisableLocalAuthMiddleware(MiddlewareMixin):
         if settings.DISABLE_LOCAL_AUTH:
             user = request.user
             if not user.pk:
+                return
+
+            # Users that logged in through an external login method (OIDC) are not local users
+            if request.session.get(BACKEND_SESSION_KEY) == 'ansible_base.authentication.backend.AnsibleBaseAuth':
                 return
 
             logout(request)

@@ -115,10 +115,15 @@ cryptography==50.0.2
     #   pyjwt
     #   pyopenssl
     #   service-identity
+    #   social-auth-core
 cython==3.1.3
     # via -r /awx_devel/requirements/requirements.in
 daphne==4.2.2
     # via -r /awx_devel/requirements/requirements.in
+defusedxml==0.7.1
+    # via
+    #   python3-openid
+    #   social-auth-core
 dispatcherd[pg-notify]==2026.3.25
     # via -r /awx_devel/requirements/requirements.in
 distro==1.9.0
@@ -138,6 +143,7 @@ django==5.2.20
     #   djangorestframework
     #   drf-spectacular
     #   drf-spectacular-sidecar
+    #   social-auth-app-django
 # django-ansible-base[feature-flags,jwt-consumer,rbac,resource-registry,rest-filters] @ git+https://github.com/ansible/django-ansible-base@4f7889a86d6479217e81d99fc46dadd5ea763432  # git requirements installed separately
     # via -r /awx_devel/requirements/requirements_git.txt
 django-cors-headers==4.9.0
@@ -296,7 +302,9 @@ multidict==6.7.0
 nh3==0.3.7
     # via django-ansible-base
 oauthlib==4.0.1
-    # via requests-oauthlib
+    # via
+    #   requests-oauthlib
+    #   social-auth-core
 opa-python-client==2.0.2
     # via -r /awx_devel/requirements/requirements.in
 openshift==0.13.2
@@ -394,6 +402,7 @@ pyjwt[crypto]==2.15.1
     #   django-ansible-base
     #   msal
     #   pygithub
+    #   social-auth-core
     #   twilio
 pynacl==1.6.0
     # via pygithub
@@ -418,6 +427,8 @@ python-string-utils==1.0.0
     # via openshift
 python-tss-sdk==2.0.0
     # via -r /awx_devel/requirements/requirements.in
+python3-openid==3.2.0
+    # via social-auth-core
 pytz==2025.2
     # via irc
 pyyaml==6.0.3
@@ -443,7 +454,7 @@ referencing==0.36.2
     #   jsonschema-specifications
 regex==2026.9.10
     # via django-ansible-base
-requests==2.32.5
+requests==2.34.2
     # via
     #   -r /awx_devel/requirements/requirements.in
     #   adal
@@ -458,11 +469,13 @@ requests==2.32.5
     #   python-dsv-sdk
     #   python-tss-sdk
     #   requests-oauthlib
+    #   social-auth-core
     #   twilio
 requests-oauthlib==2.0.0
     # via
     #   kubernetes
     #   msrest
+    #   social-auth-core
 rpds-py==0.27.1
     # via
     #   jsonschema
@@ -488,6 +501,12 @@ slack-sdk==3.37.0
     # via -r /awx_devel/requirements/requirements.in
 smmap==5.0.2
     # via gitdb
+social-auth-app-django==5.4.1
+    # via -r /awx_devel/requirements/requirements.in
+social-auth-core==5.2.0
+    # via
+    #   -r /awx_devel/requirements/requirements.in
+    #   social-auth-app-django
 sqlparse==0.6.1
     # via
     #   -r /awx_devel/requirements/requirements.in
