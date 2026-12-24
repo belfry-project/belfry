@@ -2,12 +2,18 @@
 
 from django.db import migrations
 
+from awx.conf.migrations._legacy_auth import archive_auth_conf, restore_auth_conf
+
 OIDC_AUTH_CONF_KEYS = ['SOCIAL_AUTH_OIDC_KEY', 'SOCIAL_AUTH_OIDC_SECRET', 'SOCIAL_AUTH_OIDC_OIDC_ENDPOINT', 'SOCIAL_AUTH_OIDC_VERIFY_SSL']
 
 
 def remove_oidc_auth_conf(apps, scheme_editor):
-    setting = apps.get_model('conf', 'Setting')
-    setting.objects.filter(key__in=OIDC_AUTH_CONF_KEYS).delete()
+    # Keep the rows (renamed to LEGACY_AUTH__<key>) for a later import instead of deleting them.
+    archive_auth_conf(apps, OIDC_AUTH_CONF_KEYS)
+
+
+def restore_oidc_auth_conf(apps, scheme_editor):
+    restore_auth_conf(apps, OIDC_AUTH_CONF_KEYS)
 
 
 class Migration(migrations.Migration):
@@ -16,5 +22,5 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
-        migrations.RunPython(remove_oidc_auth_conf),
+        migrations.RunPython(remove_oidc_auth_conf, restore_oidc_auth_conf),
     ]

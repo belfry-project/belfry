@@ -8,6 +8,7 @@ from django.db import transaction
 from django.db.models.signals import post_save
 
 from awx.conf import settings_registry
+from awx.conf.migrations._legacy_auth import LEGACY_AUTH_PREFIX
 from awx.conf.models import Setting
 from awx.conf.signals import on_post_save_setting
 from awx.main.models import UnifiedJob, Credential, NotificationTemplate, Job, JobTemplate, WorkflowJob, WorkflowJobTemplate
@@ -77,10 +78,15 @@ class Command(BaseCommand):
         # don't update the cache, the *actual* value isn't changing
         post_save.disconnect(on_post_save_setting, sender=Setting)
         for setting in Setting.objects.filter().order_by('pk'):
-            if settings_registry.is_setting_encrypted(setting.key):
+            # Rows archived by conf migrations 0011-0016 are no longer registered, but may hold secrets.
+            if settings_registry.is_setting_encrypted(setting.key) or self._is_archived_encrypted(setting):
                 setting.value = decrypt_field(setting, 'value', secret_key=self.old_key)
                 setting.value = encrypt_field(setting, 'value', secret_key=self.new_key)
                 setting.save()
+
+    @staticmethod
+    def _is_archived_encrypted(setting):
+        return setting.key.startswith(LEGACY_AUTH_PREFIX) and isinstance(setting.value, str) and setting.value.startswith('$encrypted$')
 
     def _survey_passwords(self):
         for _type in (JobTemplate, WorkflowJobTemplate):

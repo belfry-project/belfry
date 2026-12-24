@@ -2,6 +2,8 @@
 
 from django.db import migrations
 
+from awx.conf.migrations._legacy_auth import archive_auth_conf, restore_auth_conf
+
 SOCIAL_OAUTH_CONF_KEYS = [
     # MICROSOFT AZURE ACTIVE DIRECTORY SETTINGS
     'SOCIAL_AUTH_AZUREAD_OAUTH2_CALLBACK_URL',
@@ -67,8 +69,12 @@ SOCIAL_OAUTH_CONF_KEYS = [
 
 
 def remove_social_oauth_conf(apps, scheme_editor):
-    setting = apps.get_model('conf', 'Setting')
-    setting.objects.filter(key__in=SOCIAL_OAUTH_CONF_KEYS).delete()
+    # Keep the rows (renamed to LEGACY_AUTH__<key>) for a later import instead of deleting them.
+    archive_auth_conf(apps, SOCIAL_OAUTH_CONF_KEYS)
+
+
+def restore_social_oauth_conf(apps, scheme_editor):
+    restore_auth_conf(apps, SOCIAL_OAUTH_CONF_KEYS)
 
 
 class Migration(migrations.Migration):
@@ -77,5 +83,5 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
-        migrations.RunPython(remove_social_oauth_conf),
+        migrations.RunPython(remove_social_oauth_conf, restore_social_oauth_conf),
     ]

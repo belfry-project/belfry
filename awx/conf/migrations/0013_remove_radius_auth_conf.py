@@ -1,5 +1,7 @@
 from django.db import migrations
 
+from awx.conf.migrations._legacy_auth import archive_auth_conf, restore_auth_conf
+
 RADIUS_AUTH_CONF_KEYS = [
     'RADIUS_SERVER',
     'RADIUS_PORT',
@@ -8,8 +10,12 @@ RADIUS_AUTH_CONF_KEYS = [
 
 
 def remove_radius_auth_conf(apps, scheme_editor):
-    setting = apps.get_model('conf', 'Setting')
-    setting.objects.filter(key__in=RADIUS_AUTH_CONF_KEYS).delete()
+    # Keep the rows (renamed to LEGACY_AUTH__<key>) for a later import instead of deleting them.
+    archive_auth_conf(apps, RADIUS_AUTH_CONF_KEYS)
+
+
+def restore_radius_auth_conf(apps, scheme_editor):
+    restore_auth_conf(apps, RADIUS_AUTH_CONF_KEYS)
 
 
 class Migration(migrations.Migration):
@@ -18,5 +24,5 @@ class Migration(migrations.Migration):
     ]
 
     operations = [
-        migrations.RunPython(remove_radius_auth_conf),
+        migrations.RunPython(remove_radius_auth_conf, restore_radius_auth_conf),
     ]
