@@ -23,7 +23,7 @@ from ansible_base.lib.serializers.fields import CharField, ListField
 from ansible_base.lib.serializers.validators import JWTAlgorithmListFieldValidator, asymmetric_jwt_algorithms
 
 from awx.external_auth import errors
-from awx.external_auth.plugins._common import ExternalLoginConfiguration, ExternalLoginMixin, callback_url_for, check_https
+from awx.external_auth.plugins._common import ExternalLoginConfiguration, ExternalLoginMixin, check_https
 
 logger = logging.getLogger('awx.external_auth.oidc')
 
@@ -214,8 +214,8 @@ class OIDCLoginPlugin(ExternalLoginMixin, OpenIdConnectAuth, AbstractAuthenticat
         return self.issuer()
 
     def get_redirect_uri(self, state=None):
-        slug = self.database_instance.slug
-        return self.setting('CALLBACK_URL') or callback_url_for(slug)
+        self.ensure_callback_usable()
+        return self.callback_url()
 
     # --- network -------------------------------------------------------------------------------------------------
 
