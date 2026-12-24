@@ -15,16 +15,18 @@ network=upgrade-net
 db=upgrade-db
 
 # settings and key of the database, the state directory
-common=(--network "$network" -v "$work/conf:/etc/tower/conf.d:ro" -v "$work/SECRET_KEY:/etc/tower/SECRET_KEY:ro" -v "$work/state:/state" -e AWX_LOGGING_MODE=stdout)
+common=(--network "$network" -v "$work/conf:/etc/tower/conf.d:ro" -v "$work/settings.py:/etc/tower/settings.py:ro" -v "$work/SECRET_KEY:/etc/tower/SECRET_KEY:ro" -v "$work/state:/state" -e AWX_LOGGING_MODE=stdout)
 
 prepare() {
     rm -rf "$work"; mkdir -p "$work/conf" "$work/state"
     head -c 32 /dev/urandom | base64 > "$work/SECRET_KEY"
+    # AWX 24.6.1 insists on /etc/tower/settings.py (the operator mounts it); Belfry reads both places
     cat > "$work/conf/upgrade_test.py" <<PY
 DATABASES = {'default': {'ENGINE': 'awx.main.db.profiled_pg', 'NAME': 'awx', 'USER': 'awx', 'PASSWORD': 'awxpass', 'HOST': '$db', 'PORT': 5432, 'OPTIONS': {'sslmode': 'disable'}}}
 CACHES = {'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'}}
 SECRET_KEY = open('/etc/tower/SECRET_KEY').read().strip()
 PY
+    cp "$work/conf/upgrade_test.py" "$work/settings.py"
     chmod -R a+rX "$work"; chmod a+rwx "$work/state"
     docker network inspect $network > /dev/null 2>&1 || docker network create $network > /dev/null
     docker rm -f $db > /dev/null 2>&1 || true
