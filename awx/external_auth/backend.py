@@ -1,5 +1,7 @@
 import functools
 
+from django.conf import settings
+
 
 def only_social_logins():
     """Let the library backend answer only completed SSO logins.
@@ -29,8 +31,6 @@ def allow_removing_last_authenticator():
     Belfry keeps local password login as the way in, so a broken or unwanted SSO authenticator may always be switched off.
     Only when local login is disabled (DISABLE_LOCAL_AUTH) the last enabled authenticator stays protected.
     """
-    from django.conf import settings
-
     from ansible_base.authentication.models import Authenticator
 
     def is_last_enabled(self):

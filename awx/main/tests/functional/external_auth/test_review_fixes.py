@@ -293,3 +293,22 @@ class TestMissingGroupsClaim:
         with caplog.at_level(logging.WARNING, logger='awx.external_auth.pipeline'):
             ok(idp.login(client, authenticator))
         assert 'claim at all' not in caplog.text
+
+
+class TestDisableLocalAuthDoesNotDependOnTheSettingsRegistry:
+    def test_value_in_the_registry_does_not_matter(self, client, admin):
+        """A previous test (any order) may have left DISABLE_LOCAL_AUTH set to something in the registry: the helper overrides it."""
+        from django.conf import settings as django_settings
+
+        from awx.main.tests.functional.external_auth.support import _SettingsProxy
+
+        proxy = _SettingsProxy()
+        try:
+            django_settings.DISABLE_LOCAL_AUTH = False
+            proxy.DISABLE_LOCAL_AUTH = True
+            import awx.main.middleware
+
+            assert awx.main.middleware.settings.DISABLE_LOCAL_AUTH is True
+        finally:
+            proxy.restore()
+        assert awx.main.middleware.settings.DISABLE_LOCAL_AUTH is False
