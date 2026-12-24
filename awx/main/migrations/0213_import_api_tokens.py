@@ -1,11 +1,11 @@
 import logging
 import re
 
-from django.db import migrations
-from django.utils.dateparse import parse_datetime
 from datetime import timezone as dt_timezone
 
 from django.conf import settings
+from django.db import migrations, transaction
+from django.utils.dateparse import parse_datetime
 from django.utils.timezone import is_naive, make_aware, now
 
 logger = logging.getLogger('awx.main.migrations')
@@ -64,6 +64,7 @@ def import_personal_tokens(apps, schema_editor):
         batch = [dict(zip(COLUMNS, row)) for row in rows[start : start + BATCH]]
         user_ids = set(User.objects.filter(pk__in={r['user_id'] for r in batch if r['user_id'] is not None}).values_list('pk', flat=True))
         existing = set(Token.objects.filter(token__in=[r['token_sha256'] for r in batch if r['token_sha256']]).values_list('token', flat=True))
+        to_create = []
         for row in batch:
             expires = _datetime(row['expires'])
             if row['application_id'] is not None:
@@ -77,20 +78,32 @@ def import_personal_tokens(apps, schema_editor):
             elif row['token_sha256'] in existing:
                 counts['already_there'] += 1
             else:
-                token = Token.objects.create(
-                    token=row['token_sha256'],
-                    user_id=row['user_id'],
-                    scope=_scope(row['scope']),
-                    expires=expires,
-                    description=row['description'] or '',
-                    last_used=_datetime(row['last_used']),
+                created = _datetime(row['created']) or current_time
+                modified = _datetime(row['modified']) or created
+                to_create.append(
+                    (
+                        Token(
+                            token=row['token_sha256'],
+                            user_id=row['user_id'],
+                            scope=_scope(row['scope']),
+                            expires=expires,
+                            description=row['description'] or '',
+                            last_used=_datetime(row['last_used']),
+                            created=created,
+                            modified=modified,
+                        ),
+                        created,
+                        modified,
+                    )
                 )
-                # created and modified are set automatically when saving, restore the original dates (update() leaves them alone)
-                dates = {k: v for k, v in (('created', _datetime(row['created'])), ('modified', _datetime(row['modified']))) if v is not None}
-                if dates:
-                    Token.objects.filter(pk=token.pk).update(**dates)
                 existing.add(row['token_sha256'])
                 counts['imported'] += 1
+        # bulk_create does not call save(): the value in token_sha256 is already the hash and must not be hashed again
+        with transaction.atomic():
+            Token.objects.bulk_create([t for t, _c, _m in to_create])
+            for token, created, modified in to_create:
+                # created is set automatically on insert: restore the original dates
+                Token.objects.filter(token=token.token).update(created=created, modified=modified)
 
     logger.info(
         'API tokens imported from the archive of the AWX OAuth 2 tokens: %(imported)d imported, %(already_there)d already there, %(expired)d expired, '

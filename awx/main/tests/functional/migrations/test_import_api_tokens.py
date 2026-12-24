@@ -2,7 +2,7 @@ import hashlib
 from datetime import timedelta
 
 import pytest
-from django.db import connection
+from django.db import connection, transaction
 from django.utils.timezone import now
 
 from ansible_base.lib.utils.hashing import hash_string
@@ -153,7 +153,8 @@ class TestImportApiTokens:
         User = old.apps.get_model('auth', 'User')
         alice = User.objects.create(username='alice')
         create_archive()
-        for i in range(1, 1201):  # more than one batch
-            archive_row(i, f'token-{i}', alice.pk)
+        with transaction.atomic():  # one commit, not 1200
+            for i in range(1, 1201):
+                archive_row(i, f'token-{i}', alice.pk)
         state = migrator.apply_tested_migration(LATEST)
         assert state.apps.get_model('dab_oauth2_provider', 'OAuth2AccessToken').objects.count() == 1200

@@ -104,6 +104,7 @@ from awx.main.utils import (
     ignore_inventory_computed_fields,
 )
 from awx.main.utils.encryption import encrypt_value
+from awx.main.utils.api_tokens import record_token_activity
 from awx.main.utils.filters import SmartFilter
 from awx.main.utils.plugins import compute_cloud_inventory_sources
 from awx.main.utils.common import memoize
@@ -1254,6 +1255,11 @@ class OAuth2TokenDetail(RetrieveUpdateDestroyAPIView):
     serializer_class = serializers.OAuth2TokenDetailSerializer
     swagger_topic = 'Authentication'
     resource_purpose = 'an API token'
+
+    def perform_destroy(self, instance):
+        # record first: the entry describes the token, which is gone afterwards
+        record_token_activity('delete', instance, actor=self.request.user)
+        super().perform_destroy(instance)
 
 
 class OAuth2UserTokenList(SubListCreateAPIView):

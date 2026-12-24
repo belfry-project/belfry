@@ -19,3 +19,36 @@ def delete_expired_tokens(grace=EXPIRED_TOKEN_GRACE):
     if removed:
         logger.info(f'Removed {removed} expired API token(s)')
     return removed
+
+
+def record_token_activity(operation, token, actor=None, changes=None):
+    """
+    Audit trail: write an activity stream entry for an API token that was created, changed or revoked.
+
+    The entry says who did it, for which user, and the scope, expiry and description. It never contains the token or its hash.
+    """
+    import json
+
+    from django.db import connection
+
+    from awx.main.models import ActivityStream
+    from awx.main.signals import activity_stream_enabled, emit_activity_stream_change
+
+    if not activity_stream_enabled:
+        return None
+    data = {
+        'id': token.pk,
+        'user': token.user.username if token.user_id else None,
+        'user_id': token.user_id,
+        'scope': token.scope,
+        'expires': token.expires.isoformat() if token.expires else None,
+        'description': token.description,
+    }
+    if changes:
+        data['changes'] = changes
+    entry = ActivityStream(operation=operation, object1='o_auth2_access_token', changes=json.dumps(data), actor=actor if getattr(actor, 'pk', None) else None)
+    entry.save()
+    if token.user_id:
+        entry.user.add(token.user_id)  # shows up under /users/N/activity_stream/ of the owner
+    connection.on_commit(lambda: emit_activity_stream_change(entry))
+    return entry

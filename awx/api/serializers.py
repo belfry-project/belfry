@@ -127,6 +127,7 @@ from awx.main.utils import (
 from awx.main.utils.filters import SmartFilter
 from awx.main.utils import fact_search
 from awx.main.utils.plugins import load_combined_inventory_source_options
+from awx.main.utils.api_tokens import record_token_activity
 from awx.main.utils.named_url_graph import reset_counters
 from awx.main.utils.inventory_vars import update_group_variables
 from awx.main.scheduler.task_manager_models import TaskManagerModels
@@ -1474,6 +1475,17 @@ class OAuth2TokenSerializer(BaseSerializer):
             raise PermissionDenied(str(e))
         # The model replaced the token by its hash when it saved. Keep the plain value on the object for this response only.
         obj._plain_token = plain
+        record_token_activity('create', obj, actor=self.context['request'].user)
+        return obj
+
+    def update(self, instance, validated_data):
+        # read the old values from the database: the instance may already carry the new ones
+        stored = OAuth2AccessToken.objects.filter(pk=instance.pk).values(*validated_data).first() or {}
+        before = {k: stored.get(k) for k in validated_data}
+        obj = super(OAuth2TokenSerializer, self).update(instance, validated_data)
+        changes = {k: [before[k], getattr(obj, k)] for k in validated_data if before[k] != getattr(obj, k)}
+        if changes:
+            record_token_activity('update', obj, actor=self.context['request'].user, changes=changes)
         return obj
 
 

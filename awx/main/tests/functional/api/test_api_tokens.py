@@ -1,5 +1,6 @@
 """API tokens: create, list, change, revoke, use, scopes, lifetime."""
 
+import json
 import urllib.parse
 from datetime import timedelta
 
@@ -10,6 +11,8 @@ from django.urls import resolve
 from rest_framework.test import APIRequestFactory, force_authenticate
 
 from ansible_base.oauth2_provider.models import OAuth2AccessToken
+
+from awx.main.models import ActivityStream
 
 
 class Client:
@@ -234,3 +237,141 @@ class TestUsingTokens:
         plain, _ = create_token(alice)
         assert api().get(f'/api/v2/me/?access_token={plain}').status_code == 401
         assert api().get(f'/api/v2/me/?token={plain}').status_code == 401
+
+
+@pytest.mark.django_db
+class TestAuditTrail:
+    """Creating, changing and revoking tokens is in the activity stream: who, for which user, scope, expiry. Never the token or its hash."""
+
+    def entries(self):
+        from awx.main.models import ActivityStream
+
+        return list(ActivityStream.objects.filter(object1='o_auth2_access_token').order_by('pk'))
+
+    def test_create_change_revoke(self, alice):
+        plain, data = create_token(alice, scope='write', description='ci')
+        assert api(alice).patch(f'/api/v2/tokens/{data["id"]}/', {'scope': 'read'}).status_code == 200
+        assert api(alice).delete(f'/api/v2/tokens/{data["id"]}/').status_code == 204
+
+        assert [e.operation for e in self.entries()] == ['create', 'update', 'delete']
+        created, updated, deleted = self.entries()
+        assert [e.operation for e in (created, updated, deleted)] == ['create', 'update', 'delete']
+        for entry in (created, updated, deleted):
+            assert entry.actor_id == alice.pk
+            assert list(entry.user.values_list('pk', flat=True)) == [alice.pk]
+            body = json.loads(entry.changes)
+            assert body['user'] == 'alice' and body['id'] == data['id'] and body['expires']
+            assert plain not in entry.changes and '$sha256$' not in entry.changes
+        assert json.loads(created.changes)['scope'] == 'write'
+        assert json.loads(updated.changes)['changes'] == {'scope': ['write', 'read']}
+        assert json.loads(deleted.changes)['scope'] == 'read'
+
+    def test_superuser_revoking_shows_who_and_for_whom(self, alice, admin):
+        _plain, data = create_token(alice)
+        assert api(admin).delete(f'/api/v2/tokens/{data["id"]}/').status_code == 204
+        entry = self.entries()[-1]
+        assert entry.actor_id == admin.pk and json.loads(entry.changes)['user'] == 'alice'
+
+    def test_failed_requests_leave_nothing(self, alice):
+        before = len(self.entries())
+        api(alice).post('/api/v2/tokens/', {'scope': 'nonsense'})
+        api(alice).post('/api/v2/tokens/', {'application': 5})
+        assert len(self.entries()) == before
+
+    def test_entries_are_readable_in_the_api(self, alice, admin):
+        create_token(alice)
+        response = api(admin).get('/api/v2/activity_stream/?object1=o_auth2_access_token')
+        assert response.status_code == 200 and response.data['count'] == 1
+        assert response.data['results'][0]['operation'] == 'create'
+
+
+@pytest.mark.django_db
+class TestManagementCommands:
+    def test_create_prints_the_token_once_and_it_works(self, alice, capsys):
+        from django.core.management import call_command
+
+        call_command('create_oauth2_token', '--user', 'alice', '--description', 'service')
+        plain = capsys.readouterr().out.strip()
+        token = OAuth2AccessToken.objects.get(user=alice)
+        assert plain and plain not in (token.token, token.description) and token.scope == 'write' and token.description == 'service'
+        assert api(token=plain).get('/api/v2/me/').status_code == 200
+        entry = ActivityStream.objects.get(object1='o_auth2_access_token')
+        assert plain not in entry.changes and token.token not in entry.changes
+
+    def test_create_for_unknown_user(self):
+        from django.core.management import CommandError, call_command
+
+        with pytest.raises(CommandError):
+            call_command('create_oauth2_token', '--user', 'nobody')
+
+    def test_revoke(self, alice, admin, capsys):
+        from django.core.management import call_command
+
+        plain, _ = create_token(alice)
+        create_token(admin)
+        call_command('revoke_oauth2_tokens', '--user', 'alice')
+        out = capsys.readouterr().out
+        assert 'revoked 1' in out and plain not in out
+        assert api(token=plain).get('/api/v2/me/').status_code == 401
+        assert OAuth2AccessToken.objects.filter(user=admin).count() == 1
+        call_command('revoke_oauth2_tokens')
+        assert not OAuth2AccessToken.objects.exists()
+
+
+@pytest.mark.django_db
+class TestTokenIsNotSearchable:
+    """Nobody can find out (a part of) a token or its hash with filters, search or ordering, also not through related fields."""
+
+    LOOKUPS = ['startswith', 'contains', 'icontains', 'regex', 'exact', 'endswith', 'gt', 'lt', 'in']
+
+    def probes(self, plain, token_hash):
+        pieces = [plain[:4], plain, token_hash[:10], token_hash, '$sha256$']
+        for piece in pieces:
+            yield f'search={piece}'
+            for lookup in self.LOOKUPS:
+                yield f'token__{lookup}={piece}'
+                yield f'not__token__{lookup}={piece}'
+                yield f'or__token__{lookup}={piece}'
+        yield 'order_by=token'
+        yield 'order_by=-token'
+        yield 'order_by=token,id'
+
+    def urls(self, alice):
+        return [
+            '/api/v2/tokens/',
+            f'/api/v2/users/{alice.pk}/tokens/',
+            f'/api/v2/users/{alice.pk}/personal_tokens/',
+        ]
+
+    def test_nothing_is_found_through_filters(self, alice, admin):
+        plain, data = create_token(alice)
+        token_hash = OAuth2AccessToken.objects.get(pk=data['id']).token
+        assert token_hash.startswith('$sha256$')
+        for client in (api(alice), api(admin)):
+            for url in self.urls(alice):
+                baseline = client.get(url).data['count']
+                for query in self.probes(plain, token_hash):
+                    response = client.get(f'{url}?{query}')
+                    # a filter on the token is refused or ignored: it never narrows the list down, so it can not tell right from wrong
+                    assert response.status_code in (200, 400, 403), (url, query, response.status_code)
+                    if response.status_code == 200:
+                        assert response.data['count'] == baseline, (url, query)
+                    assert plain not in json.dumps(response.data, default=str) and token_hash not in json.dumps(response.data, default=str)
+
+    def test_nothing_is_found_through_related_fields(self, alice, admin):
+        plain, data = create_token(alice)
+        token_hash = OAuth2AccessToken.objects.get(pk=data['id']).token
+        client = api(admin)
+        baseline = client.get('/api/v2/users/').data['count']
+        for related in ('access_tokens', 'oauth2_provider_oauth2accesstoken', 'oauth2accesstoken'):
+            for piece in (plain, plain[:4], token_hash, token_hash[:10]):
+                for lookup in ('startswith', 'exact', 'contains', 'icontains'):
+                    response = client.get(f'/api/v2/users/?{related}__token__{lookup}={piece}')
+                    assert response.status_code in (200, 400, 403), (related, lookup, response.status_code)
+                    if response.status_code == 200:
+                        assert response.data['count'] == baseline, (related, lookup, piece)
+        # other endpoints that point to users
+        for url in ('/api/v2/activity_stream/', '/api/v2/organizations/'):
+            for query in (f'user__access_tokens__token__startswith={plain[:4]}', f'actor__access_tokens__token__startswith={plain[:4]}'):
+                response = client.get(f'{url}?{query}')
+                assert response.status_code in (200, 400), (url, query)
