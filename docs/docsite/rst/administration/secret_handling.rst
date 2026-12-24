@@ -46,7 +46,11 @@ On Kubernetes the operator keeps the secrets that Belfry itself needs in Kuberne
 
 Everyone who can read these secrets in the cluster can read the secrets of Belfry: restrict access to the namespace with Kubernetes RBAC, and encrypt the secrets at rest in the cluster (``EncryptionConfiguration``) or use an external secret manager.
 
-If you need to replace the ``SECRET_KEY`` (for example because it was exposed), ``awx-manage regenerate_secret_key`` re-encrypts all secrets in the database with a new key and prints that key (``--use-custom-key`` takes a key from the environment variable ``TOWER_SECRET_KEY`` instead). It runs in one transaction. Make a backup of the database and the old secret before you start, then put the new key in the ``secret_key`` entry of the secret, and restart the pods. This procedure on a Kubernetes installation has not been tested for this guide.
+.. warning::
+
+   Replacing the ``SECRET_KEY`` is dangerous. Make a full backup of the database and of the secret ``<name>-secret-key`` first (see the `backup and restore guide <https://belfry-project.github.io/docs/backup-restore/>`_); without the matching key, the encrypted values cannot be recovered.
+
+The command ``awx-manage regenerate_secret_key`` re-encrypts all secrets in the database with a new key in one transaction and prints that key; ``--use-custom-key`` takes the key from the environment variable ``TOWER_SECRET_KEY`` instead. How to put the new key into a Kubernetes installation without a mismatch between the database and the secret has not been verified, so this guide gives no procedure for it. Ask in a `Belfry issue <https://github.com/belfry-project/belfry/issues>`_ before you do this.
 
 Secrets for automation
 ----------------------

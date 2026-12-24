@@ -9,7 +9,7 @@ This guide is for administrators who run Belfry on Kubernetes, installed with `b
 What it does not cover:
 
 - Installing, upgrading, migrating from AWX and backing up and restoring are in the `Belfry guides <https://belfry-project.github.io/docs/>`_. Settings of the Kubernetes objects (resource requests, scheduling, TLS, the database) are parameters of the ``AWX`` custom resource and are described in the `Operator reference <https://belfry-project.github.io/docs/operator/>`_.
-- Login methods and API tokens are not in this guide yet. Belfry currently has local users with a username and password only, and no API tokens; see `Belfry vs AWX <https://belfry-project.github.io/>`_. Pages for OIDC login and API tokens are planned together with those features, as ``administration/authentication`` (login methods) and ``administration/tokens`` (API tokens).
+- Belfry currently has local users with a username and password only, and no API tokens; see `Belfry vs AWX <https://belfry-project.github.io/>`_.
 
 Belfry keeps the names of AWX for its commands, settings and API paths: the CLI is ``awx-manage``, the API is under ``/api/v2/`` and the custom resource is ``AWX`` in the API group ``awx.ansible.com``.
 
