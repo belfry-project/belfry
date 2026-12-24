@@ -6,6 +6,7 @@
 
 Belfry provides a web-based user interface, REST API, and task engine built on top of [Ansible](https://github.com/ansible/ansible). It is a community continuation of [AWX](https://github.com/ansible/awx), whose releases are paused upstream, with maintained dependencies, security fixes and published images.
 
+- **Coming from AWX 24.6.1? [Read what changes](https://belfry-project.github.io/docs/changes-since-awx/) before you move: what you gain, what works differently, what is missing, and what to do.**
 - Website and documentation: https://belfry-project.github.io/
 - Install on Kubernetes with [belfry-operator](https://github.com/belfry-project/belfry-operator) or the [Helm chart](https://github.com/belfry-project/helm-charts).
 - Container images: `ghcr.io/belfry-project/belfry`, execution environment `ghcr.io/belfry-project/belfry-ee`.
