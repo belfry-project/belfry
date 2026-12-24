@@ -2,6 +2,8 @@
 # Runs in the devel image before the migration: `migrate --check` must say "pending" (exit 1), --plan and showmigrations must work with the
 # history of the old release, and none of them may write.
 set -u
+# the checkout is mounted into the devel image; awx-manage needs its package metadata
+[ -d /awx_devel/awx.egg-info ] || python3.14 /awx_devel/tools/scripts/egg_info_dev > /dev/null 2>&1
 rows() { awx-manage shell -c "from django.db import connection; c = connection.cursor(); c.execute('select count(*) from django_migrations'); print('rows', c.fetchone()[0])" 2> /dev/null | sed -n 's/^rows //p'; }
 
 before=$(rows)
