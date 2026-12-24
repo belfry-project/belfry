@@ -52,6 +52,10 @@ class FakeIdP:
         self.userinfo = {}
         self.userinfo_enabled = True
         self.discovery_issuer = None  # override to test a mismatching discovery document
+        self.token_endpoint = None  # override to advertise another token endpoint
+        self.expect_assertion = None  # if set: the token endpoint accepts only this client_assertion and no client_secret
+        self.token_redirect = False  # the token endpoint answers 307
+        self.token_requests = []  # (url, kwargs) of every token request, as sent
 
     # --- endpoints ------------------------------------------------------------------------------------------------
     @property
@@ -62,7 +66,7 @@ class FakeIdP:
         doc = {
             'issuer': self.discovery_issuer or self.issuer,
             'authorization_endpoint': self.authorization_endpoint,
-            'token_endpoint': f'{self.issuer}/token',
+            'token_endpoint': self.token_endpoint or f'{self.issuer}/token',
             'jwks_uri': f'{self.issuer}/keys',
             'token_endpoint_auth_methods_supported': ['client_secret_post'],
         }
@@ -128,6 +132,11 @@ class FakeIdP:
             return FakeResponse(body=self.jwks())
         if path.endswith('/token'):
             data = kwargs.get('data') or {}
+            self.token_requests.append((url, kwargs))
+            if self.token_redirect:
+                return FakeResponse(307, {})
+            if self.expect_assertion is not None and (data.get('client_assertion') != self.expect_assertion or 'client_secret' in data or kwargs.get('auth')):
+                return FakeResponse(401, {'error': 'invalid_client'})
             entry = self.codes.pop(data.get('code'), None)
             if entry is None:
                 return FakeResponse(400, {'error': 'invalid_grant'})

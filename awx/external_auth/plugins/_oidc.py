@@ -12,6 +12,7 @@ import logging
 
 import jwt
 from django.utils.translation import gettext_lazy as _
+from rest_framework.serializers import ValidationError
 from social_core.backends.open_id_connect import OpenIdConnectAuth
 from social_core.exceptions import AuthMissingParameter, AuthTokenError
 
@@ -121,7 +122,10 @@ class OIDCLoginPlugin(ExternalLoginMixin, OpenIdConnectAuth, AbstractAuthenticat
             if not isinstance(config, dict) or config.get('issuer') != self.issuer():
                 raise errors.ProviderMisconfigured(self)
             for key in ('authorization_endpoint', 'token_endpoint', 'jwks_uri'):
-                check_https(key, config.get(key))
+                try:
+                    check_https(key, config.get(key))
+                except ValidationError:  # a login problem of the provider, not a server error
+                    raise errors.ProviderMisconfigured(self)
             self._discovery = config
         return config
 

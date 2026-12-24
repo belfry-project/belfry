@@ -757,6 +757,11 @@ ANSIBLE_BASE_AUTHENTICATOR_CLASS_PREFIXES = ['awx.external_auth.plugins']
 ANSIBLE_BASE_AUTHENTICATOR_RECONCILE_MODULE = 'awx.external_auth.reconcile'
 # Development and tests only: allow http:// identity providers (for example a local Keycloak)
 EXTERNAL_AUTH_ALLOW_INSECURE_HTTP = False
+# Microsoft Entra ID login without a client secret (workload identity federation). The file holds the projected service account token
+# of the pod (audience api://AzureADTokenExchange). It is deliberately NOT part of the authenticator configuration: an administrator
+# of the API or UI must not be able to make Belfry send an arbitrary file to a server. Only settings files and the environment set it.
+ENTRA_FEDERATED_TOKEN_FILE = os.environ.get('AZURE_FEDERATED_TOKEN_FILE') or '/var/run/secrets/belfry/entra/token'
+ENTRA_FEDERATED_TOKEN_MAX_BYTES = 16384
 
 # Note: This setting may be overridden by database settings.
 TOWER_URL_BASE = "https://platformhost"
