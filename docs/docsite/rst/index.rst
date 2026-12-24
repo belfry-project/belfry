@@ -8,7 +8,14 @@ Belfry, a community continuation of AWX, helps teams manage complex multi-tier d
    :caption: Welcome
 
    relnotes
-   
+
+.. toctree::
+   :maxdepth: 2
+   :caption: Using Belfry
+
+   quickstart/index
+   userguide/index
+
 
 .. toctree::
    :maxdepth: 2
