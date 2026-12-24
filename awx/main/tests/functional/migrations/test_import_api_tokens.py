@@ -199,6 +199,10 @@ class TestFromAwx24:
             cursor.execute('UPDATE main_oauth2accesstoken SET application_id = %s WHERE id = %s', [app.pk, app_token.pk])
 
         migrator.apply_tested_migration(LATEST)
+        # the API needs the tables of all apps (resource registry, ...): finish the remaining migrations like an upgrade does
+        from django.core.management import call_command
+
+        call_command('migrate', verbosity=0, interactive=False)
 
         assert api(token='awx-24-personal-write').get('/api/v2/me/').data['results'][0]['username'] == 'alice'
         assert api(token='awx-24-personal-write').post('/api/v2/tokens/', {'description': 'new'}).status_code == 201
