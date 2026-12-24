@@ -2,7 +2,8 @@
 # Upgrade test with the images of real releases: a database made by AWX 24.6.1 (or Belfry 1.3.3) is migrated by the code of this checkout.
 #
 #   run.sh old <image>...   start PostgreSQL, migrate it with each image in turn (the first one also seeds objects and tokens)
-#   run.sh new <devel image>  migrate with the code of this checkout (mounted into the devel image), twice, then verify
+#   run.sh new <devel image>  with the code of this checkout (mounted into the devel image): --check before, migrate, then a second migrate,
+#                             --check, check and verify
 #
 # EXPECT_TOKENS=kept|lost tells verify.py whether the tokens of AWX must still work, EXPECT_LEGACY_SETTINGS=kept|none whether the old login
 # settings must be kept as LEGACY_AUTH__ (neither in a database that Belfry 1.3.x migrated: it dropped tokens and these settings).
@@ -51,13 +52,14 @@ old() {
 new() {
     local image=$1
     local run=(docker run --rm -u "$(id -u)" "${common[@]}" -v "$repo:/awx_devel:Z" -v "$here:/upgrade-test:ro" -e EXPECT_TOKENS="${EXPECT_TOKENS:-kept}" -e EXPECT_LEGACY_SETTINGS="${EXPECT_LEGACY_SETTINGS:-kept}" --workdir=/awx_devel "$image")
-    echo "::group::migrate with the code of this checkout"
-    "${run[@]}" bash -c 'make awx-link > /dev/null && awx-manage migrate --noinput'
+    echo "::group::before the migration"
+    "${run[@]}" bash -c '[ -d /awx_devel/awx.egg-info ] || python3.14 /awx_devel/tools/scripts/egg_info_dev > /dev/null 2>&1; bash /upgrade-test/before.sh'
     echo "::endgroup::"
-    echo "::group::second run, check, verify"
-    # shellcheck disable=SC2016  # the command runs inside the container
-    "${run[@]}" bash -c 'out=$(awx-manage migrate --noinput) && echo "$out" && echo "$out" | grep -q "No migrations to apply" \
-        && awx-manage migrate --check && awx-manage check && ! awx-manage showmigrations | grep -q "\[ \]" && awx-manage shell < /upgrade-test/verify.py'
+    echo "::group::migrate with the code of this checkout"
+    "${run[@]}" awx-manage migrate --noinput
+    echo "::endgroup::"
+    echo "::group::after the migration"
+    "${run[@]}" bash /upgrade-test/after.sh
     echo "::endgroup::"
 }
 
