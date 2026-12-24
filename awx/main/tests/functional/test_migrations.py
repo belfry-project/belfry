@@ -305,3 +305,81 @@ class TestSystemAuditorMigration:
         assert RoleUserAssignment.objects.filter(user=user.id, role_definition__name='Platform Auditor').count() == 1, (
             "Should have exactly one Platform Auditor assignment, not duplicates"
         )
+
+
+@pytest.mark.django_db
+class TestSystemAuditorDefinitionMigration:
+    """AWX 24.6.1 keeps the system auditor flag as an assignment of the role definition 'System Auditor'."""
+
+    def _old_state(self, migrator):
+        state = migrator.apply_initial_migration(('main', '0192_custom_roles'))
+        User = state.apps.get_model('auth', 'User')
+        RoleDefinition = state.apps.get_model('dab_rbac', 'RoleDefinition')
+        RoleUserAssignment = state.apps.get_model('dab_rbac', 'RoleUserAssignment')
+        Permission = state.apps.get_model('dab_rbac', 'DABPermission')
+        old_rd = RoleDefinition.objects.create(name='System Auditor', description='Migrated singleton role giving read permission to everything', managed=True)
+        old_rd.permissions.add(*list(Permission.objects.filter(codename__startswith='view')))
+        return state, User, RoleDefinition, RoleUserAssignment, old_rd
+
+    def test_users_flagged_in_24_6_1_become_platform_auditor(self, migrator):
+        state, User, RoleDefinition, RoleUserAssignment, old_rd = self._old_state(migrator)
+        flagged = User.objects.create(username='flagged-in-24-6-1')
+        both = User.objects.create(username='has-both')
+        plain = User.objects.create(username='plain')
+        RoleUserAssignment.objects.create(user=flagged, role_definition=old_rd)
+        RoleUserAssignment.objects.create(user=both, role_definition=old_rd)
+        platform_rd = RoleDefinition.objects.get(name='Platform Auditor')
+        RoleUserAssignment.objects.create(user=both, role_definition=platform_rd)
+
+        state = migrator.apply_tested_migration(('main', '0213_convert_system_auditor_definition'))
+        RoleDefinition = state.apps.get_model('dab_rbac', 'RoleDefinition')
+        RoleUserAssignment = state.apps.get_model('dab_rbac', 'RoleUserAssignment')
+
+        assert not RoleDefinition.objects.filter(name='System Auditor').exists()
+        platform = RoleUserAssignment.objects.filter(role_definition__name='Platform Auditor')
+        assert sorted(platform.values_list('user__username', flat=True)) == ['flagged-in-24-6-1', 'has-both']
+        assert not RoleUserAssignment.objects.filter(user=plain.pk).exists()
+
+    def test_flag_is_read_by_the_application(self, migrator):
+        state, User, RoleDefinition, RoleUserAssignment, old_rd = self._old_state(migrator)
+        user = User.objects.create(username='flagged-in-24-6-1')
+        RoleUserAssignment.objects.create(user=user, role_definition=old_rd)
+        migrator.apply_tested_migration(('main', '0213_convert_system_auditor_definition'))
+
+        from django.contrib.auth import get_user_model
+
+        assert get_user_model().objects.get(pk=user.pk).is_system_auditor is True
+
+    def test_singleton_role_of_an_older_install_still_converts(self, migrator):
+        state = migrator.apply_initial_migration(('main', '0190_alter_inventorysource_source_and_more'))
+        User = state.apps.get_model('auth', 'User')
+        Role = state.apps.get_model('main', 'Role')
+        user = User.objects.create(username='old-install')
+        singleton, _ = Role.objects.get_or_create(singleton_name='system_auditor', defaults={'role_field': 'system_auditor'})
+        singleton.members.add(user)
+
+        state = migrator.apply_tested_migration(('main', '0213_convert_system_auditor_definition'))
+        RoleUserAssignment = state.apps.get_model('dab_rbac', 'RoleUserAssignment')
+        assert RoleUserAssignment.objects.filter(user=user.pk, role_definition__name='Platform Auditor').count() == 1
+
+    def test_database_migrated_by_an_earlier_belfry_is_fixed(self, migrator):
+        """A database from AWX 24.6.1 that already went through 0212 still holds the old definition and its assignments."""
+        state = migrator.apply_initial_migration(('main', '0212_create_metrics_utility_functions'))
+        User = state.apps.get_model('auth', 'User')
+        RoleDefinition = state.apps.get_model('dab_rbac', 'RoleDefinition')
+        RoleUserAssignment = state.apps.get_model('dab_rbac', 'RoleUserAssignment')
+        old_rd = RoleDefinition.objects.create(name='System Auditor', description='x', managed=True)
+        user = User.objects.create(username='migrated-before')
+        RoleUserAssignment.objects.create(user=user, role_definition=old_rd)
+        assert not RoleDefinition.objects.filter(name='Platform Auditor', user_assignments__user=user).exists()
+
+        state = migrator.apply_tested_migration(('main', '0213_convert_system_auditor_definition'))
+        RoleUserAssignment = state.apps.get_model('dab_rbac', 'RoleUserAssignment')
+        assert RoleUserAssignment.objects.filter(user=user.pk, role_definition__name='Platform Auditor').count() == 1
+        assert not RoleUserAssignment.objects.filter(role_definition__name='System Auditor').exists()
+
+    def test_nothing_to_do_without_the_old_definition(self, migrator):
+        migrator.apply_initial_migration(('main', '0212_create_metrics_utility_functions'))
+        state = migrator.apply_tested_migration(('main', '0213_convert_system_auditor_definition'))
+        RoleDefinition = state.apps.get_model('dab_rbac', 'RoleDefinition')
+        assert not RoleDefinition.objects.filter(name='System Auditor').exists()
