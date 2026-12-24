@@ -342,6 +342,14 @@ class TestSessionLimits:
         first = Client()
         ok(idp.login(first, authenticator))
         assert first.get('/api/v2/me/').status_code == 200
+        # the sessions are ranked by the time they were created: make sure the first one is clearly the older one
+        from datetime import timedelta
+
+        from django.utils import timezone
+
+        from awx.main.models import UserSessionMembership
+
+        UserSessionMembership.objects.update(created=timezone.now() - timedelta(minutes=5))
         second = Client()
         ok(idp.login(second, authenticator))
         assert second.get('/api/v2/me/').status_code == 200
