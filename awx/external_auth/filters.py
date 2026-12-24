@@ -11,7 +11,7 @@ from django.utils.translation import gettext_lazy as _
 from rest_framework.exceptions import PermissionDenied
 from rest_framework.filters import BaseFilterBackend
 
-RESTRICTED_APP_LABELS = frozenset({'dab_authentication', 'social_django'})
+RESTRICTED_APP_LABELS = frozenset({'dab_authentication', 'social_django', 'external_auth'})
 QUERY_PREFIXES = ('or', 'and', 'not', 'chain')
 NON_FILTER_PARAMS = frozenset({'page', 'page_size', 'format', 'search'})
 

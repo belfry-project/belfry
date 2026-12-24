@@ -60,3 +60,54 @@ def make_authenticator(db):
 @pytest.fixture
 def authenticator(make_authenticator, idp):
     return make_authenticator(OIDC, idp)
+
+
+SAML = 'awx.external_auth.plugins.saml'
+SP_HOST = 'belfry.example.org'
+SP_BASE = f'https://{SP_HOST}'
+
+
+@pytest.fixture
+def saml_idp():
+    from awx.main.tests.functional.external_auth.fake_saml_idp import FakeSamlIdP
+
+    return FakeSamlIdP()
+
+
+@pytest.fixture
+def sp_settings(settings):  # noqa: F811
+    settings.TOWER_URL_BASE = SP_BASE
+    settings.ALLOWED_HOSTS = ['*']
+    settings.SESSION_COOKIE_SECURE = True
+    settings.CSRF_COOKIE_SECURE = True
+    return settings
+
+
+@pytest.fixture
+def make_saml_authenticator(db, saml_idp, sp_settings):
+    def make(name=None, enabled=True, idp=None, **config):
+        idp = idp or saml_idp
+        slug = f'sso-saml-{Authenticator.objects.count() + 1}'
+        acs = callback_url_for(slug)
+        base = {
+            'PRESET': 'okta',
+            'IDP_ENTITY_ID': idp.entity_id,
+            'IDP_SSO_URL': idp.sso_url,
+            'IDP_CERT': idp.cert,
+            'SP_ENTITY_ID': acs,
+            'CALLBACK_URL': acs,
+            'GROUPS_CLAIM': 'groups',
+            'ATTR_USERNAME': 'username',
+            'ATTR_EMAIL': 'email',
+            'ATTR_FIRST_NAME': 'firstName',
+            'ATTR_LAST_NAME': 'lastName',
+        }
+        base.update(config)
+        return Authenticator.objects.create(name=name or slug, type=SAML, enabled=enabled, slug=slug, configuration=base)
+
+    return make
+
+
+@pytest.fixture
+def saml(make_saml_authenticator):
+    return make_saml_authenticator()
