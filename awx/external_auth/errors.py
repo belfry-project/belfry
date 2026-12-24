@@ -84,3 +84,8 @@ class AccountConflict(ExternalLoginError):
 class ProviderMisconfigured(ExternalLoginError):
     code = 'provider_misconfigured'
     default_message = _('The identity provider answered with data that does not match the configured issuer.')
+
+
+class FederatedTokenUnavailable(ExternalLoginError):
+    code = 'federated_token_unavailable'
+    default_message = _('This login method uses a federated credential, but the service account token file of Belfry could not be read.')
