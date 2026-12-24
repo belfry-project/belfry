@@ -379,6 +379,10 @@ INSTALLED_APPS = [
     'ansible_base.rbac',
     'ansible_base.feature_flags',
     'ansible_base.api_documentation',
+    # External login (OIDC). ansible_base.authentication wires social_django, middleware and backends through the DAB settings factory;
+    # awx.external_auth replaces its login pipeline and plugin list (see awx/external_auth/settings.py)
+    'ansible_base.authentication',
+    'awx.external_auth',
     # Swagger UI and Redoc for the API explorer, served from Belfry's static files instead of a CDN
     'drf_spectacular_sidecar',
     'flags',
@@ -736,6 +740,12 @@ CALLBACK_QUEUE = "callback_tasks"
 ORG_ADMINS_CAN_SEE_ALL_USERS = True
 MANAGE_ORGANIZATION_AUTH = True
 DISABLE_LOCAL_AUTH = False
+
+# External login plugins (okta, entra_id, oidc). Only this package is offered as authenticator types; the library's own
+# types (local, ldap, saml, azuread, ...) cannot be created.
+ANSIBLE_BASE_AUTHENTICATOR_CLASS_PREFIXES = ['awx.external_auth.plugins']
+# Development and tests only: allow http:// identity providers (for example a local Keycloak)
+EXTERNAL_AUTH_ALLOW_INSECURE_HTTP = False
 
 # Note: This setting may be overridden by database settings.
 TOWER_URL_BASE = "https://platformhost"

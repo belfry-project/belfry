@@ -48,6 +48,7 @@ class Command(BaseCommand):
         self._unified_jobs()
         self._settings()
         self._survey_passwords()
+        self._authenticators()
         return self.new_key
 
     def _notification_templates(self):
@@ -115,3 +116,9 @@ class Command(BaseCommand):
                         changed = True
                 if changed:
                     job.save(update_fields=["extra_vars"])
+
+    def _authenticators(self):
+        # Login method secrets and per-user data are encrypted by django-ansible-base with a key derived from SECRET_KEY only
+        from awx.external_auth.secrets import reencrypt_authenticators
+
+        reencrypt_authenticators(self.old_key, self.new_key)
