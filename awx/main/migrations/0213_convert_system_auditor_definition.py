@@ -29,6 +29,17 @@ def convert_system_auditor_definition(apps, schema_editor):
     if created:
         auditor_rd.permissions.add(*list(Permission.objects.filter(codename__startswith='view')))
 
+    # Databases migrated with Belfry 1.0 to 1.3.2 got Platform Auditor for members of the stale singleton role by 0210.
+    # We cannot tell for sure who was demoted in AWX, so only report them.
+    Role = apps.get_model('main', 'Role')
+    singleton = Role.objects.filter(singleton_name='system_auditor').first()
+    if singleton:
+        old_ids = set(RoleUserAssignment.objects.filter(role_definition=old_rd).values_list('user_id', flat=True))
+        only_singleton = set(singleton.members.values_list('id', flat=True)) - old_ids
+        granted = set(RoleUserAssignment.objects.filter(role_definition=auditor_rd, user_id__in=only_singleton).values_list('user_id', flat=True))
+        if granted:
+            logger.warning(f'Users {sorted(granted)} are Platform Auditor only through the old system_auditor role; check whether they were auditors in AWX')
+
     current_user_ids = set(RoleUserAssignment.objects.filter(role_definition=auditor_rd).values_list('user_id', flat=True))
     ct = 0
     for assignment in RoleUserAssignment.objects.filter(role_definition=old_rd):

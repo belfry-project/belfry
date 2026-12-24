@@ -25,6 +25,11 @@ def fix_system_auditor_assignments(apps, schema_editor):
         return
 
     expected_user_ids = set(old_system_auditor.members.values_list('id', flat=True))
+    if RoleDefinition.objects.filter(name='System Auditor').exists():
+        # The database went through AWX 24.1 or later, where the role definition "System Auditor" is the only truth
+        # and the singleton role is stale (0213 converts the definition). Users demoted there must stay demoted.
+        logger.warning(f'Not making {len(expected_user_ids)} members of the old system_auditor role auditors: the System Auditor role definition decides')
+        return
     current_user_ids = set(RoleUserAssignment.objects.filter(role_definition=platform_auditor).values_list('user_id', flat=True))
     missing_user_ids = expected_user_ids - current_user_ids
 

@@ -383,3 +383,35 @@ class TestSystemAuditorDefinitionMigration:
         state = migrator.apply_tested_migration(('main', '0213_convert_system_auditor_definition'))
         RoleDefinition = state.apps.get_model('dab_rbac', 'RoleDefinition')
         assert not RoleDefinition.objects.filter(name='System Auditor').exists()
+
+    def test_user_demoted_in_24_x_stays_demoted(self, migrator):
+        state = migrator.apply_initial_migration(('main', '0209_alter_skip_tags_to_textfield'))
+        User = state.apps.get_model('auth', 'User')
+        Role = state.apps.get_model('main', 'Role')
+        RoleDefinition = state.apps.get_model('dab_rbac', 'RoleDefinition')
+        RoleUserAssignment = state.apps.get_model('dab_rbac', 'RoleUserAssignment')
+        old_rd = RoleDefinition.objects.create(name='System Auditor', description='x', managed=True)
+        demoted = User.objects.create(username='demoted-in-24-x')
+        kept = User.objects.create(username='kept-in-24-x')
+        singleton, _ = Role.objects.get_or_create(singleton_name='system_auditor', defaults={'role_field': 'system_auditor'})
+        singleton.members.add(demoted, kept)  # stale: AWX 24.x no longer updates it
+        RoleUserAssignment.objects.create(user=kept, role_definition=old_rd)
+
+        state = migrator.apply_tested_migration(('main', '0213_convert_system_auditor_definition'))
+        RoleUserAssignment = state.apps.get_model('dab_rbac', 'RoleUserAssignment')
+        platform = RoleUserAssignment.objects.filter(role_definition__name='Platform Auditor')
+        assert list(platform.values_list('user__username', flat=True)) == ['kept-in-24-x']
+
+    def test_auditor_from_23_x_singleton_stays_auditor(self, migrator):
+        state = migrator.apply_initial_migration(('main', '0209_alter_skip_tags_to_textfield'))
+        User = state.apps.get_model('auth', 'User')
+        Role = state.apps.get_model('main', 'Role')
+        RoleDefinition = state.apps.get_model('dab_rbac', 'RoleDefinition')
+        assert not RoleDefinition.objects.filter(name='System Auditor').exists()
+        user = User.objects.create(username='auditor-from-23-x')
+        singleton, _ = Role.objects.get_or_create(singleton_name='system_auditor', defaults={'role_field': 'system_auditor'})
+        singleton.members.add(user)
+
+        state = migrator.apply_tested_migration(('main', '0213_convert_system_auditor_definition'))
+        RoleUserAssignment = state.apps.get_model('dab_rbac', 'RoleUserAssignment')
+        assert RoleUserAssignment.objects.filter(user=user.pk, role_definition__name='Platform Auditor').count() == 1
