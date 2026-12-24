@@ -70,6 +70,33 @@ class TestNoPasswordForExternalUsers:
         assert client.get(f'/api/v2/users/{rando.pk}/').json()['external_account'] is None
 
 
+class TestUserListQueries:
+    def count_queries(self, client):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        with CaptureQueriesContext(connection) as ctx:
+            assert client.get('/api/v2/users/').status_code == 200
+        return len([q for q in ctx.captured_queries if 'dab_authentication_authenticatoruser' in q['sql']])
+
+    def test_external_account_does_not_add_a_query_per_user(self, client, admin, authenticator):
+        client.force_login(admin)
+
+        def add_users(n, offset):
+            for i in range(n):
+                user = User.objects.create(username=f'u{offset + i}')
+                AuthenticatorUser.objects.create(user=user, uid=f'uid{offset + i}', provider=authenticator)
+
+        add_users(2, 0)
+        few = self.count_queries(client)
+        add_users(8, 2)
+        many = self.count_queries(client)
+        assert few == many == 1
+        results = client.get('/api/v2/users/').json()['results']
+        assert {r['external_account'] for r in results if r['username'].startswith('u')} == {'oidc'}
+        assert [r['external_account'] for r in results if r['username'] == 'admin'] == [None]
+
+
 class TestFailClosedOnRoles:
     @pytest.fixture
     def maps(self, authenticator, organization, setup_managed_roles):
