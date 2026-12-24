@@ -67,6 +67,23 @@ Cluster management
 .. note::
     Some ``awx-manage`` commands change the state of a whole cluster. If you are not sure what a command does, ask in a `Belfry issue <https://github.com/belfry-project/belfry/issues>`_ before running it.
 
+``awx-manage list_instances``
+   Lists the instance groups with their capacity and the instances in each group (hostname, capacity, node type, version and last heartbeat). Instances with capacity 0 and disabled instances are marked (in colour, unless you pass ``--no-color``). Use it to see whether a control instance is ready; see :ref:`ag_troubleshooting`.
+
+``awx-manage deprovision_instance --hostname=<name>``
+   Removes an instance from the database. On Kubernetes the operator removes instances of task pods that have gone away by itself; use this for an instance that is left over.
+
+``awx-manage unregister_queue --queuename=<name>``
+   Removes an instance group that is no longer used.
+
+``awx-manage update_password --username=<name> --password=<new password>``
+   Sets the password of a local user, for example to recover the administrator (see :ref:`ag_secret_handling`).
+
+``awx-manage regenerate_secret_key``
+   Re-encrypts all secrets in the database with a new key. Read :ref:`ag_secret_handling` and make a backup first.
+
+For the settings that these pages describe see :doc:`../administration/index`.
+
 
 Indirect node counting
 ~~~~~~~~~~~~~~~~~~~~~~
