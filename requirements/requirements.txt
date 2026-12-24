@@ -550,7 +550,7 @@ zope-interface==8.0.1
 # The following packages are considered to be unsafe in a requirements file:
 pip==25.3
     # via -r /awx_devel/requirements/requirements.in
-setuptools==80.10.2
+setuptools==84.1.0
     # via
     #   -r /awx_devel/requirements/requirements.in
     #   autobahn
