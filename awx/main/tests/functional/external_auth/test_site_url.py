@@ -11,7 +11,6 @@ import pytest
 from ansible_base.authentication.models import Authenticator
 
 from awx.main.tests.functional.external_auth.conftest import ENTRA, OIDC, OKTA, SAML, TENANT
-from awx.main.tests.functional.external_auth.support import _Overlay
 from awx.main.tests.functional.external_auth.test_login import failed
 
 pytestmark = pytest.mark.django_db
@@ -30,12 +29,12 @@ def patch(client, url, data):
 
 
 @pytest.fixture
-def base(monkeypatch):
+def base(settings):
     """Set TOWER_URL_BASE for the code under test. The settings registry itself refuses some of the values tried here (empty, no scheme),
-    but such a value can still come from the environment or the database."""
+    but such a value can still come from the environment or the database. The settings of these tests are held in memory."""
 
     def set_base(value):
-        monkeypatch.setattr('awx.external_auth.plugins._common.settings', _Overlay({'TOWER_URL_BASE': value}))
+        settings.TOWER_URL_BASE = value
 
     return set_base
 
