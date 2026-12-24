@@ -9,6 +9,11 @@ on:
     branches:
       - main
       - feature_*
+  schedule:
+    # Weekly rebuild of :main without a push, so the images pick up AlmaLinux
+    # security updates (the Dockerfiles run dnf update; DOCKER_CACHE above
+    # disables the build cache, so every run installs the current packages)
+    - cron: '23 2 * * 1'
 jobs:
   push-development-images:
     if: |
