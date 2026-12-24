@@ -93,6 +93,7 @@ from awx.api.generics import (
 from awx.api.views.labels import LabelSubListCreateAttachDetachView
 from awx.api.versioning import reverse
 from awx.main import models
+from ansible_base.oauth2_provider.models import OAuth2AccessToken
 from awx.main.utils import (
     camelcase_to_underscore,
     extract_ansible_vars,
@@ -103,6 +104,7 @@ from awx.main.utils import (
     ignore_inventory_computed_fields,
 )
 from awx.main.utils.encryption import encrypt_value
+from awx.main.utils.api_tokens import record_token_activity
 from awx.main.utils.filters import SmartFilter
 from awx.main.utils.plugins import compute_cloud_inventory_sources
 from awx.main.utils.common import memoize
@@ -1234,6 +1236,55 @@ class UserMeList(ListAPIView):
 
     def get_queryset(self):
         return self.model.objects.filter(pk=self.request.user.pk)
+
+
+class OAuth2TokenList(ListCreateAPIView):
+    name = _("API Tokens")
+
+    model = OAuth2AccessToken
+    serializer_class = serializers.OAuth2TokenSerializer
+    search_fields = ('description',)  # the token itself is never searchable
+    swagger_topic = 'Authentication'
+    resource_purpose = 'API tokens of the current user (all tokens for superusers and system auditors)'
+
+
+class OAuth2TokenDetail(RetrieveUpdateDestroyAPIView):
+    name = _("API Token Detail")
+
+    model = OAuth2AccessToken
+    serializer_class = serializers.OAuth2TokenDetailSerializer
+    swagger_topic = 'Authentication'
+    resource_purpose = 'an API token'
+
+    def perform_destroy(self, instance):
+        # record first: the entry describes the token, which is gone afterwards
+        record_token_activity('delete', instance, actor=self.request.user)
+        super().perform_destroy(instance)
+
+
+class OAuth2UserTokenList(SubListCreateAPIView):
+    name = _("API Tokens of a User")
+
+    model = OAuth2AccessToken
+    serializer_class = serializers.OAuth2TokenSerializer
+    parent_model = models.User
+    parent_key = 'user'
+    search_fields = ('description',)
+    swagger_topic = 'Authentication'
+    resource_purpose = 'API tokens of a user'
+
+    def create(self, request, *args, **kwargs):
+        if self.get_parent_object().pk != request.user.pk:
+            raise PermissionDenied(_('API tokens can only be created for yourself.'))
+        # Not the create of SubListCreateAPIView: it needs get_absolute_url on the model, which the library's token model does not have
+        return super(SubListCreateAPIView, self).create(request, *args, **kwargs)
+
+
+class UserPersonalTokenList(OAuth2UserTokenList):
+    """Same as the tokens of a user: there are only personal tokens. Kept for the CLI and scripts that create a token here."""
+
+    name = _("Personal Access Tokens of a User")
+    resource_purpose = 'personal access tokens of a user'
 
 
 class UserTeamsList(SubListAPIView):

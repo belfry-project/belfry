@@ -130,12 +130,21 @@ class CLI(object):
     def authenticate(self):
         """Configure the current session for authentication.
 
-        Uses Basic authentication when AWXKIT_FORCE_BASIC_AUTH environment variable
+        Uses an API token when one is given (--conf.token or CONTROLLER_OAUTH_TOKEN).
+        Otherwise uses Basic authentication when AWXKIT_FORCE_BASIC_AUTH environment variable
         is set to true, otherwise defaults to session-based authentication.
 
         For AAP Gateway environments, set AWXKIT_FORCE_BASIC_AUTH=true to bypass
         session login restrictions.
         """
+        # An API token (awx login, or CONTROLLER_OAUTH_TOKEN) is used as it is: `Authorization: Bearer <token>`
+        token = self.get_config('token')
+        if token:
+            config.use_sessions = False
+            self.root.connection.login(None, None, token=token)
+            self.root.get()
+            return
+
         # Check if Basic auth is forced via environment variable
         if config.get('force_basic_auth', False):
             config.use_sessions = False
@@ -210,7 +219,7 @@ class CLI(object):
         """Attempt to parse the <resource> (e.g., jobs) specified on the CLI
 
         If a valid resource is discovered, the user will be authenticated
-        (via session-based auth) and the remaining
+        (via an API token or session-based auth) and the remaining
         CLI arguments will be processed (to determine the requested action
         e.g., list, create, delete)
 

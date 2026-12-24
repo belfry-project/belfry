@@ -101,3 +101,37 @@ def test_connection_failure(monkeypatch):
 
     mock_connection.login.assert_called_once_with('testuser', 'testpass')
     assert not config.use_sessions
+
+
+def test_token_auth_uses_bearer_header(monkeypatch):
+    """An API token is sent as it is, without session login or Basic authentication"""
+    cli, mock_root, mock_connection = setup_basic_auth(['awx', '--conf.token', 'abc123'])
+    cli.authenticate()
+
+    mock_connection.login.assert_called_once_with(None, None, token='abc123')
+    mock_root.get.assert_called_once()
+    assert not config.use_sessions
+
+
+def test_token_from_environment(monkeypatch):
+    monkeypatch.setenv('CONTROLLER_OAUTH_TOKEN', 'from-env')
+    cli = CLI()
+    cli.parse_args(['awx'])
+    assert cli.get_config('token') == 'from-env'
+
+
+def test_token_wins_over_basic_auth(monkeypatch):
+    cli, mock_root, mock_connection = setup_basic_auth(['awx', '--conf.username', 'u', '--conf.password', 'p', '--conf.token', 'tok'])
+    monkeypatch.setitem(config, 'force_basic_auth', True)
+    cli.authenticate()
+    mock_connection.login.assert_called_once_with(None, None, token='tok')
+
+
+def test_connection_login_with_token_sets_bearer_header():
+    import requests
+    from awxkit.api.client import Connection
+
+    connection = Connection('https://example.invalid')
+    connection.login(token='abc123')
+    request = requests.Request('GET', 'https://example.invalid/api/', auth=connection.session.auth).prepare()
+    assert request.headers['Authorization'] == 'Bearer abc123'
