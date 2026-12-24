@@ -60,8 +60,6 @@ class OIDCConfiguration(ExternalLoginConfiguration):
         for name in ('ISSUER', 'CALLBACK_URL'):
             if attrs.get(name):
                 check_https(name, attrs[name])
-        if attrs.get('ISSUER'):
-            attrs['ISSUER'] = attrs['ISSUER'].rstrip('/')
         scope = list(attrs.get('SCOPE') or [])
         if 'openid' not in scope:
             scope.insert(0, 'openid')
@@ -99,7 +97,9 @@ class OIDCLoginPlugin(ExternalLoginMixin, OpenIdConnectAuth, AbstractAuthenticat
         raise NotImplementedError
 
     def oidc_endpoint(self):
-        return self.issuer()
+        # The issuer is kept exactly as entered (the iss claim and the discovery document must equal it, also when it ends in a slash);
+        # only the discovery URL is built without the trailing slash.
+        return self.issuer().rstrip('/')
 
     def identity_issuer(self):
         return self.issuer()

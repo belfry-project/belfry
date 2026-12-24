@@ -107,7 +107,7 @@ def validate(config_class, **data):
 
 def test_oidc_configuration_defaults():
     data = validate(oidc.GenericOIDCConfiguration, ISSUER='https://idp.example.com/', KEY='k', SECRET='s')
-    assert data['ISSUER'] == 'https://idp.example.com'
+    assert data['ISSUER'] == 'https://idp.example.com/'
     assert data['SCOPE'][0] == 'openid' and data['JWT_ALGORITHMS'] == ['RS256'] and data['LINK_EXISTING_USERS'] is False
 
 

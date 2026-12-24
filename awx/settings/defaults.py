@@ -744,6 +744,7 @@ DISABLE_LOCAL_AUTH = False
 # External login plugins (okta, entra_id, oidc). Only this package is offered as authenticator types; the library's own
 # types (local, ldap, saml, azuread, ...) cannot be created.
 ANSIBLE_BASE_AUTHENTICATOR_CLASS_PREFIXES = ['awx.external_auth.plugins']
+ANSIBLE_BASE_AUTHENTICATOR_RECONCILE_MODULE = 'awx.external_auth.reconcile'
 # Development and tests only: allow http:// identity providers (for example a local Keycloak)
 EXTERNAL_AUTH_ALLOW_INSECURE_HTTP = False
 

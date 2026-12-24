@@ -47,7 +47,8 @@ class ExternalLoginConfiguration(BaseAuthenticatorConfiguration):
         help_text=_(
             'Off (recommended): the first login always creates a new user. On: a first login may take over ONE existing user with the same '
             'username or email, but only if that user has no password, is not a superuser or system auditor and is not linked to another login method. '
-            'Meant for sites that migrate users created by an earlier single sign-on setup.'
+            'Meant for sites that migrate users created by an earlier single sign-on setup. DANGER: do not turn this on for an identity provider '
+            'where people can register themselves or choose their own username or email address; anyone could then take over a matching account.'
         ),
         default=False,
         required=False,
@@ -68,6 +69,14 @@ class ExternalLoginMixin(SocialAuthMixin):
     # Is the email address of this provider controlled by the organisation (tenant admins) so that it may be used to find
     # an existing user when LINK_EXISTING_USERS is on? If False, the provider must say email_verified = true.
     EMAIL_TRUSTED = False
+
+    def email_trusted(self):
+        """May the email of THIS login be used to find an existing user? Evaluated after the token was validated."""
+        return self.EMAIL_TRUSTED
+
+    def can_link_existing(self):
+        """May this login take over an existing user at all (when LINK_EXISTING_USERS is on)? Plugins refuse for guest accounts."""
+        return True
 
     def check_login_claims(self):
         """Raise ExternalLoginError for a login that must be refused although the token itself is valid."""

@@ -62,8 +62,27 @@ class AuthenticatorPlugin(OIDCLoginPlugin):
     logger = logger
     ID_CLAIM = 'oid'
     USERINFO = False  # the ID token has everything needed; the Graph userinfo endpoint lacks preferred_username and groups
-    EMAIL_TRUSTED = True  # email comes from the tenant directory
     DEFAULT_GROUPS_CLAIM = 'groups'
+
+    def is_tenant_member(self):
+        """False for guest accounts (B2B): their email comes from another organization and must never find a local account."""
+        claims = self.id_token or {}
+        preferred = claims.get('preferred_username')
+        if isinstance(preferred, str) and '#ext#' in preferred.lower():
+            return False
+        idp = claims.get('idp')
+        if idp is not None and self.tenant() not in str(idp).lower():
+            return False
+        acct = claims.get('acct')
+        if acct is not None and str(acct) != '0':
+            return False
+        return True
+
+    def can_link_existing(self):
+        return self.is_tenant_member()
+
+    def email_trusted(self):
+        return self.is_tenant_member()  # members: the email comes from the tenant directory
 
     def tenant(self):
         return str(self.setting('TENANT_ID')).lower()

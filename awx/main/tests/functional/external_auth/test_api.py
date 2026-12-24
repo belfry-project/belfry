@@ -167,10 +167,10 @@ class TestCreation:
         assert post(client, '/api/v2/authenticators/', oidc_body(JWT_ALGORITHMS=['HS256'])).status_code == 400
         assert post(client, '/api/v2/authenticators/', oidc_body(JWT_ALGORITHMS=['none'])).status_code == 400
 
-    def test_trailing_slash_of_issuer_removed(self, client, admin):
+    def test_issuer_kept_as_entered(self, client, admin):
         client.force_login(admin)
         created = post(client, '/api/v2/authenticators/', oidc_body())
-        assert created.json()['configuration']['ISSUER'] == 'https://idp.example.com'
+        assert created.json()['configuration']['ISSUER'] == 'https://idp.example.com/'
 
     def test_maps_api(self, client, admin, authenticator):
         client.force_login(admin)

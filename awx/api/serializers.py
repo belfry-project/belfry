@@ -137,6 +137,7 @@ from awx.api.fields import BooleanNullField, CharNullField, ChoiceNullField, Ver
 
 # AWX Utils
 from awx.api.validators import HostnameRegexValidator, contains_path_traversal
+from awx.external_auth.accounts import external_account_name, is_external_account
 
 logger = logging.getLogger('awx.api.serializers')
 
@@ -1240,6 +1241,7 @@ class UserSerializer(CleanTextMixin, BaseSerializer):
     # enforcement is enabled. Existing '+' usernames are grandfathered until edited.
 
     password = serializers.CharField(required=False, default='', allow_blank=True, help_text=_('Field used to change the password.'))
+    external_account = serializers.SerializerMethodField(help_text=_('Set if the account is managed by an external login method; it has no password here.'))
     is_system_auditor = serializers.BooleanField(default=False)
     show_capabilities = ['edit', 'delete']
 
@@ -1257,6 +1259,7 @@ class UserSerializer(CleanTextMixin, BaseSerializer):
             'is_system_auditor',
             'password',
             'last_login',
+            'external_account',
         )
         extra_kwargs = {'last_login': {'read_only': True}}
 
@@ -1265,12 +1268,22 @@ class UserSerializer(CleanTextMixin, BaseSerializer):
         ret['password'] = '$encrypted$'
         return ret
 
+    def get_external_account(self, obj):
+        return external_account_name(obj)
+
     def get_validation_exclusions(self, obj=None):
         ret = super(UserSerializer, self).get_validation_exclusions(obj)
         ret.extend(['password', 'is_system_auditor'])
         return ret
 
     def validate_password(self, value):
+        if self.instance and value not in (None, '', '$encrypted$') and is_external_account(self.instance):
+            # Otherwise a user disabled at the identity provider could keep access with a local password.
+            raise serializers.ValidationError(
+                _(
+                    'This account is managed by an external login method and cannot have a password. An administrator can remove the link first to make it a local account.'
+                )
+            )
         if not self.instance and value in (None, ''):
             raise serializers.ValidationError(_('Password required for new User.'))
 
