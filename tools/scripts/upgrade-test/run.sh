@@ -23,6 +23,7 @@ prepare() {
     cat > "$work/conf/upgrade_test.py" <<PY
 DATABASES = {'default': {'ENGINE': 'awx.main.db.profiled_pg', 'NAME': 'awx', 'USER': 'awx', 'PASSWORD': 'awxpass', 'HOST': '$db', 'PORT': 5432, 'OPTIONS': {'sslmode': 'disable'}}}
 CACHES = {'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'}}
+SECRET_KEY = open('/etc/tower/SECRET_KEY').read().strip()
 PY
     chmod -R a+rX "$work"; chmod a+rwx "$work/state"
     docker network inspect $network > /dev/null 2>&1 || docker network create $network > /dev/null
