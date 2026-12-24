@@ -75,7 +75,7 @@ IMAGE_KUBE=$(DEV_DOCKER_TAG_BASE)/$(GIT_REPO_NAME):$(COMPOSE_TAG)
 # Common command to use for running ansible-playbook
 ANSIBLE_PLAYBOOK ?= ansible-playbook -e ansible_python_interpreter=$(PYTHON)
 
-RECEPTOR_IMAGE ?= ghcr.io/belfry-project/receptor:v1.6.9-belfry.1@sha256:da242ce78920b2fb16af19499175f4f73aff75979b8983314da3aff5cffdb9ed
+RECEPTOR_IMAGE ?= ghcr.io/belfry-project/receptor:v1.6.9-belfry.2@sha256:68f04866e27d70d74cfd8a8e9d1e18c6edf90282b562b2f783577975780da248
 
 # Python packages to install only from source (not from binary wheels)
 # Comma separated list
