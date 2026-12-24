@@ -67,6 +67,10 @@ RUN dnf -y update && dnf install -y 'dnf-command(config-manager)' && \
     "python3.14-psycopg2" \
     swig \
     unzip \
+    libxml2-devel \
+    libxslt-devel \
+    openssl-devel \
+    pkgconf-pkg-config \
     xmlsec1-devel \
     xmlsec1-openssl-devel
 
@@ -160,6 +164,9 @@ RUN dnf -y update && dnf install -y 'dnf-command(config-manager)' && \
     vim-minimal \
     which \
     unzip \
+    libxml2 \
+    libxslt \
+    xmlsec1 \
     xmlsec1-openssl && \
     dnf -y clean all
 
@@ -210,6 +217,11 @@ RUN dnf install -y epel-release && dnf install -y inotify-tools && dnf remove -y
 COPY --from=builder /var/lib/awx /var/lib/awx
 
 RUN ln -s /var/lib/awx/venv/awx/bin/awx-manage /usr/bin/awx-manage
+
+# SAML login: lxml and xmlsec are built from source against the OS libxml2, xmlsec1 and openssl (see SRC_ONLY_PKGS in the Makefile), so
+# OS updates and scans cover them. xmlsec refuses to load when lxml uses another libxml2 than it was built with; this fails the image
+# build instead of the first SAML login, and also when a runtime library of the list above is missing.
+RUN /var/lib/awx/venv/awx/bin/python -c "import lxml.etree as e, xmlsec; print('lxml', e.LXML_VERSION, 'libxml2', e.LIBXML_VERSION, 'xmlsec', xmlsec.__version__, 'libxmlsec1', xmlsec.get_libxmlsec_version())"
 
 {% if build_dev|bool %}
 COPY --from={{ receptor_image }} /usr/bin/receptor /usr/bin/receptor
