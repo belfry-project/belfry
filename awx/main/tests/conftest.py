@@ -22,6 +22,39 @@ def pytest_addoption(parser):
     parser.addoption("--genschema", action="store_true", default=False, help="execute schema validator")
 
 
+# The migration tests are slow (each migrates a database), so CI runs them in several jobs. MIGRATION_SHARD selects the part of the
+# tests that are marked migration_test:
+#   auditor  the tests of TestSystemAuditorDefinitionMigration (the slowest class)
+#   1, 2     all other tests, dealt out one by one in the order of their names; every test is in exactly one of the two
+# Every test lands in exactly one part, so a new test or class is always run. Without MIGRATION_SHARD nothing is selected away.
+MIGRATION_SHARD_AUDITOR = 'TestSystemAuditorDefinitionMigration'
+MIGRATION_SHARDS = ('auditor', '1', '2')
+
+
+def migration_shard_of(items, shard):
+    """The items of one shard, in the order of the others. `shard` is one of MIGRATION_SHARDS."""
+    if shard not in MIGRATION_SHARDS:
+        raise ValueError(f'MIGRATION_SHARD must be one of {MIGRATION_SHARDS}, not {shard!r}')
+    auditor = [item for item in items if MIGRATION_SHARD_AUDITOR in item.nodeid]
+    if shard == 'auditor':
+        return auditor
+    others = sorted((item for item in items if MIGRATION_SHARD_AUDITOR not in item.nodeid), key=lambda item: item.nodeid)
+    return others[int(shard) - 1 :: 2]
+
+
+def pytest_collection_modifyitems(config, items):
+    import os
+
+    shard = os.environ.get('MIGRATION_SHARD')
+    if not shard:
+        return
+    selected = migration_shard_of(items, shard)
+    chosen = {id(item) for item in selected}
+    deselected = [item for item in items if id(item) not in chosen]
+    config.hook.pytest_deselected(items=deselected)
+    items[:] = [item for item in items if id(item) in chosen]
+
+
 def pytest_configure(config):
     import sys
 

@@ -46,14 +46,17 @@ jobs:
           - name: api-test
             command: /start_tests.sh test_coverage
             coverage-upload-name: ""
-          # The migration tests are slow (each one migrates a database), so they
-          # run in two jobs. The first runs one test class, the second runs all
-          # other migration tests, so a new test class is always run.
+          # The migration tests are slow (each one migrates a database), so they run in three jobs of about the same length. MIGRATION_SHARD
+          # (see awx/main/tests/conftest.py) picks the tests: the slowest class alone, and all other tests dealt out to two jobs. Every
+          # migration test is in exactly one job, so a new test or class is always run.
           - name: api-migrations-system-auditor
-            command: /start_tests.sh test_migrations TEST_DIRS=awx/main/tests/functional/test_migrations.py::TestSystemAuditorDefinitionMigration
+            command: /start_tests.sh test_migrations MIGRATION_SHARD=auditor
             coverage-upload-name: ""
           - name: api-migrations
-            command: /start_tests.sh test_migrations PYTEST_ADDOPTS=--deselect=awx/main/tests/functional/test_migrations.py::TestSystemAuditorDefinitionMigration
+            command: /start_tests.sh test_migrations MIGRATION_SHARD=1
+            coverage-upload-name: ""
+          - name: api-migrations-2
+            command: /start_tests.sh test_migrations MIGRATION_SHARD=2
             coverage-upload-name: ""
           - name: api-lint
             command: /var/lib/awx/venv/awx/bin/tox -e linters
@@ -165,6 +168,67 @@ jobs:
             ${{ matrix.tests.coverage-upload-name || 'awx' }}
           test-result-files: >-
             ${{ steps.make-run.outputs.test-result-files }}
+
+  upgrade-from-releases:
+    # A database made by a real release is migrated by the code of this checkout: the old image creates it (migrate, objects, tokens),
+    # then the checkout migrates it (twice) and tools/scripts/upgrade-test/verify.py checks the result. The migration tests imitate the
+    # old databases; this uses the real ones. The old versions are prepared in the background while the devel image is built.
+    name: upgrade from ${{ matrix.from.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      packages: write
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        from:
+          - name: awx-24.6.1
+            images: quay.io/ansible/awx:24.6.1
+            expect-tokens: kept
+            expect-legacy-settings: kept
+          # Belfry 1.3.x dropped the tokens of AWX; a database that only has Belfry 1.3.3 behind it never had them
+          - name: belfry-1.3.3
+            images: ghcr.io/belfry-project/belfry:1.3.3
+            expect-tokens: lost
+            expect-legacy-settings: none
+          # the way most installations went: AWX 24.6.1, then Belfry 1.3.3, then this code
+          - name: awx-24.6.1-then-belfry-1.3.3
+            images: quay.io/ansible/awx:24.6.1 ghcr.io/belfry-project/belfry:1.3.3
+            expect-tokens: lost
+            expect-legacy-settings: none
+    env:
+      UPGRADE_TEST_DIR: ${{ github.workspace }}/../upgrade-test
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          show-progress: false
+
+      - name: Log in to the registry
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
+
+      - name: Prepare the old versions in the background
+        run: |
+          mkdir -p "${UPGRADE_TEST_DIR}.log"
+          setsid nohup bash -c '
+            tools/scripts/upgrade-test/run.sh old ${{ matrix.from.images }} > "${UPGRADE_TEST_DIR}.log/old.log" 2>&1
+            echo $? > "${UPGRADE_TEST_DIR}.log/old.status"
+          ' > /dev/null 2>&1 &
+
+      - name: Build awx_devel image for the checkout
+        uses: ./.github/actions/awx_devel_image
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          private-github-key: ${{ secrets.PRIVATE_GITHUB_KEY }}
+
+      - name: Wait for the old versions
+        run: |
+          until [ -f "${UPGRADE_TEST_DIR}.log/old.status" ]; do sleep 5; done
+          cat "${UPGRADE_TEST_DIR}.log/old.log"
+          test "$(cat "${UPGRADE_TEST_DIR}.log/old.status")" = 0
+
+      - name: Migrate with this checkout and verify
+        run: EXPECT_TOKENS=${{ matrix.from.expect-tokens }} EXPECT_LEGACY_SETTINGS=${{ matrix.from.expect-legacy-settings }} tools/scripts/upgrade-test/run.sh new "$(make print-DEVEL_IMAGE_NAME)"
 
   dev-env:
     runs-on: ubuntu-latest
