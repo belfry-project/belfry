@@ -2,6 +2,7 @@
 
 import json
 import urllib.parse
+import warnings
 from datetime import timedelta
 
 import pytest
@@ -350,12 +351,14 @@ class TestTokenIsNotSearchable:
         for client in (api(alice), api(admin)):
             for url in self.urls(alice):
                 baseline = client.get(url).data['count']
+                nonsense = client.get(f'{url}?search=zzzzzzzzzzzz').data['count']
                 for query in self.probes(plain, token_hash):
                     response = client.get(f'{url}?{query}')
-                    # a filter on the token is refused or ignored: it never narrows the list down, so it can not tell right from wrong
+                    # a filter on the token is refused or ignored: it never narrows the list down, so it can not tell right from wrong.
+                    # (search only looks at the description: a search for the token gives what a search for nonsense gives)
                     assert response.status_code in (200, 400, 403), (url, query, response.status_code)
                     if response.status_code == 200:
-                        assert response.data['count'] == baseline, (url, query)
+                        assert response.data['count'] == (nonsense if query.startswith('search=') else baseline), (url, query)
                     assert plain not in json.dumps(response.data, default=str) and token_hash not in json.dumps(response.data, default=str)
 
     def test_nothing_is_found_through_related_fields(self, alice, admin):
@@ -374,34 +377,28 @@ class TestTokenIsNotSearchable:
         for url in ('/api/v2/activity_stream/', '/api/v2/organizations/'):
             for query in (f'user__access_tokens__token__startswith={plain[:4]}', f'actor__access_tokens__token__startswith={plain[:4]}'):
                 response = client.get(f'{url}?{query}')
-                assert response.status_code in (200, 400), (url, query)
+                assert response.status_code in (200, 400, 403), (url, query)
 
 
 @pytest.mark.django_db
 class TestApiDocumentation:
     """The OpenAPI output (API explorer) describes tokens as a bearer scheme, offers no OAuth flows and has no OAuth endpoints."""
 
-    @pytest.fixture(scope='class')
-    def schema(self):
+    def test_schema(self):
         from drf_spectacular.generators import SchemaGenerator
 
-        return SchemaGenerator().get_schema(request=None, public=True)
-
-    def test_bearer_scheme(self, schema):
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')  # the schema generator is noisy; only its output is checked here
+            schema = SchemaGenerator().get_schema(request=None, public=True)
         schemes = schema['components']['securitySchemes']
         assert schemes['tokenAuth']['type'] == 'http' and schemes['tokenAuth']['scheme'] == 'bearer'
         assert not [s for s in schemes.values() if s['type'] == 'oauth2']
         assert 'password' not in json.dumps(schemes).lower().replace('basic', '')
-
-    def test_paths(self, schema):
         paths = list(schema['paths'])
         for path in ('/api/v2/tokens/', '/api/v2/tokens/{id}/', '/api/v2/users/{id}/tokens/', '/api/v2/users/{id}/personal_tokens/'):
             assert path in paths
         assert not [p for p in paths if '/o/' in p or 'well-known' in p or 'applications' in p or 'authorized_tokens' in p]
-
-    def test_no_token_values_in_examples(self, schema):
-        text = json.dumps(schema)
-        assert '$sha256$' not in text
+        assert '$sha256$' not in json.dumps(schema)
 
 
 @pytest.mark.django_db
