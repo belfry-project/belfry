@@ -12,6 +12,12 @@ Belfry, a community continuation of AWX, helps teams manage complex multi-tier d
 
 .. toctree::
    :maxdepth: 2
+   :caption: Administrators
+
+   administration/index
+
+.. toctree::
+   :maxdepth: 2
    :caption: Community
 
    contributor/index
