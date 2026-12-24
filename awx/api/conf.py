@@ -135,8 +135,15 @@ register(
 )
 
 
+def external_login_enabled():
+    """True if people can log in through at least one external login method (OIDC, Okta, Microsoft Entra ID, SAML)."""
+    from ansible_base.authentication.models import Authenticator  # models are not loaded yet when this module is imported
+
+    return Authenticator.objects.filter(enabled=True, type__startswith='awx.external_auth.plugins.').exists()
+
+
 def authentication_validate(serializer, attrs):
-    if attrs.get('DISABLE_LOCAL_AUTH', False):
+    if attrs.get('DISABLE_LOCAL_AUTH', False) and not external_login_enabled():
         raise serializers.ValidationError(_("There are no remote authentication systems configured."))
     return attrs
 
