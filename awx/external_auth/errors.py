@@ -61,6 +61,11 @@ class AccessDenied(ExternalLoginError):
     default_message = _('Access was denied by the rules of this login method.')
 
 
+class RolesNotApplied(ExternalLoginError):
+    code = 'roles_failed'
+    default_message = _('The rights of this user could not be updated, so the login was refused.')
+
+
 class IdentityChanged(ExternalLoginError):
     code = 'identity_changed'
     default_message = _('The identity provider settings changed since this user last logged in; an administrator has to check the link.')
