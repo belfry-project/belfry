@@ -567,7 +567,12 @@ def get_model_for_type(type_name):
         use_app = 'auth'
     else:
         use_app = 'main'
-    return apps.get_model(use_app, model_str)
+    try:
+        return apps.get_model(use_app, model_str)
+    except LookupError:
+        if model_str == 'OAuth2AccessToken':  # API tokens live in the app of django-ansible-base, not in main
+            return apps.get_model('dab_oauth2_provider', model_str)
+        raise
 
 
 def get_capacity_type(uj):

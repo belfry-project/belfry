@@ -416,3 +416,36 @@ class TestLogs:
             api(alice).delete(f'/api/v2/tokens/{data["id"]}/')
         text = caplog.text + ''.join(str(r.__dict__) for r in caplog.records)
         assert plain not in text and token_hash not in text and 'wrong-' + plain not in text
+
+
+def test_token_type_name_resolves_to_the_token_model():
+    """The OPTIONS page of the token endpoints lists the type `o_auth2_access_token`; it must resolve to a model."""
+    from awx.main.utils.common import get_model_for_type
+
+    assert get_model_for_type('o_auth2_access_token').__name__ == 'OAuth2AccessToken'
+    with pytest.raises(LookupError):
+        get_model_for_type('no_such_model')
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('who', ['admin', 'alice'])
+def test_every_token_endpoint_has_an_options_page_and_lists(alice, admin, who):
+    """OPTIONS lists the object types (`o_auth2_access_token`), which are looked up as models; also for the activity stream."""
+    _plain, data = create_token(alice)
+    user = admin if who == 'admin' else alice
+    client = api(user)
+    for url in (
+        '/api/v2/tokens/',
+        f'/api/v2/tokens/{data["id"]}/',
+        f'/api/v2/users/{alice.pk}/tokens/',
+        f'/api/v2/users/{alice.pk}/personal_tokens/',
+        '/api/v2/activity_stream/',
+        '/api/v2/',
+        '/api/v2/authenticators/',
+        '/api/v2/authenticator_maps/',
+    ):
+        if url.startswith('/api/v2/authenticator') and who != 'admin':
+            continue
+        options = client.request('options', url)
+        assert options.status_code == 200, (url, options.content)
+        assert client.get(url).status_code == 200, url
