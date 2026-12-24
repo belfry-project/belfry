@@ -450,6 +450,16 @@ EXECUTION_NODE_REMEDIATION_CHECKS = 60 * 30  # once every 30 minutes check if an
 # Amount of time dispatcher will try to reconnect to database for jobs and consuming new work
 DISPATCHER_DB_DOWNTIME_TOLERANCE = 40
 
+# Amount of time a job keeps trying to save its final status (and to wait for the database
+# before its post-run steps) after the run ended. Much longer than the tolerance above: the
+# job is finished, only the database is missing, and a job that cannot save its final status
+# is left running until the heartbeat reaps it.
+DISPATCHER_DB_FINAL_UPDATE_TOLERANCE = 1800
+
+# A running job that no dispatcher task tracks and whose receptor work unit no longer exists
+# cannot be resumed. It is marked error after it has been silent (no event, no start) this long.
+JOB_ORPHAN_GRACE_SECONDS = 300
+
 BROKER_URL = 'unix:///var/run/redis/redis.sock'
 REDIS_RETRY_COUNT = 3  # Number of retries for Redis connection errors
 REDIS_BACKOFF_CAP = 1.0  # Maximum backoff delay in seconds for Redis retries
