@@ -22,35 +22,40 @@ def drop_broken_connection():
 def update_model(model, pk, _attempt=0, _max_attempts=5, select_for_update=False, **updates):
     """Reload the model instance from the database and update the
     given fields.
+
+    On a database error the update is retried every 5 seconds, up to _max_attempts times.
     """
-    try:
-        with transaction.atomic():
-            # Retrieve the model instance.
-            if select_for_update:
-                instance = model.objects.select_for_update().get(pk=pk)
-            else:
-                instance = model.objects.get(pk=pk)
+    while True:
+        try:
+            with transaction.atomic():
+                # Retrieve the model instance.
+                if select_for_update:
+                    instance = model.objects.select_for_update().get(pk=pk)
+                else:
+                    instance = model.objects.get(pk=pk)
 
-            # Update the appropriate fields and save the model
-            # instance, then return the new instance.
-            if updates:
-                update_fields = ['modified']
-                for field, value in updates.items():
-                    setattr(instance, field, value)
-                    update_fields.append(field)
-                    if field == 'status':
-                        update_fields.append('failed')
-                instance.save(update_fields=update_fields)
-            return instance
-    except ObjectDoesNotExist:
-        return None
-    except (DatabaseError, InterfaceError) as e:
-        # Log out the error to the debug logger.
-        logger.debug('Database error updating %s, retrying in 5 seconds (retry #%d): %s', model._meta.object_name, _attempt + 1, e)
+                # Update the appropriate fields and save the model
+                # instance, then return the new instance.
+                if updates:
+                    update_fields = ['modified']
+                    for field, value in updates.items():
+                        setattr(instance, field, value)
+                        update_fields.append(field)
+                        if field == 'status':
+                            update_fields.append('failed')
+                    instance.save(update_fields=update_fields)
+                return instance
+        except ObjectDoesNotExist:
+            return None
+        except (DatabaseError, InterfaceError) as e:
+            # Log out the error to the debug logger.
+            logger.debug('Database error updating %s, retrying in 5 seconds (retry #%d): %s', model._meta.object_name, _attempt + 1, e)
 
-        # Attempt to retry the update, assuming we haven't already
-        # tried too many times.
-        if _attempt < _max_attempts:
+            # Attempt to retry the update, assuming we haven't already
+            # tried too many times.
+            if _attempt >= _max_attempts:
+                logger.warning(f'Failed to update {model._meta.object_name} pk={pk} after {_attempt} retries.')
+                raise
             for i in range(5):
                 time.sleep(1)
                 if signal_callback():
@@ -58,10 +63,7 @@ def update_model(model, pk, _attempt=0, _max_attempts=5, select_for_update=False
             # A connection that broke during an outage stays broken after the database is back.
             # Drop it so the retry opens a new one (same as the dispatcher does before each task).
             drop_broken_connection()
-            return update_model(model, pk, _attempt=_attempt + 1, _max_attempts=_max_attempts, select_for_update=select_for_update, **updates)
-        else:
-            logger.warning(f'Failed to update {model._meta.object_name} pk={pk} after {_attempt} retries.')
-            raise
+            _attempt += 1
 
 
 def wait_for_database(tolerance_seconds, interval=5):

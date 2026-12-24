@@ -105,6 +105,14 @@ def test_update_gives_up_when_the_outage_outlasts_the_retries(running):
 
 
 @pytest.mark.django_db
+def test_update_retries_2000_times_without_recursing(running):
+    with Outage(2000) as outage:
+        job = update_model(Job, running.pk, _max_attempts=2000, status='successful')
+
+    assert (job.status, outage.failures) == ('successful', 2000)
+
+
+@pytest.mark.django_db
 def test_final_status_survives_an_eight_minute_outage(running):
     callback = RunnerCallback(model=Job)
     with Outage(seconds_to_attempts(8 * 60)):
