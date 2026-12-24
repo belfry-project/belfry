@@ -6,6 +6,8 @@ Release Notes
 
 
 Refer to the `Belfry release notes <https://github.com/belfry-project/belfry/releases>`_, and to `Belfry vs AWX <https://belfry-project.github.io/>`_ for the changes compared with the last AWX release.
+Removed compared with AWX: the external login methods (LDAP, SAML, OIDC, social login, RADIUS and TACACS+) and API tokens (personal access tokens and OAuth2 applications). Users sign in with a local username and password, and scripts use basic authentication. See `Belfry vs AWX <https://belfry-project.github.io/>`_ for the full list.
+
 For the releases of AWX itself, see the `AWX release notes <https://github.com/ansible/awx/releases>`_.
 
 .. _ir_known_issues:

@@ -170,8 +170,10 @@ connection is closed. If both tests pass, the connection is accepted.
 ## Protocol
 
 You can connect to the AWX channels implementation using any standard websocket
-library by pointing it to `/websocket/`. You must provide a valid Auth Token in
-the request URL. This will drop you into the `EventConsumer`.
+library by pointing it to `/websocket/`. The connection is authenticated like an API request, with the session cookie of a logged-in user (there is no
+token in the URL; Belfry has no API tokens). An unauthenticated connection is accepted and closed again. This will
+drop you into the `EventConsumer`. The CSRF token (`csrftoken` cookie) is stored when you connect and must be sent as
+`xrftoken` in each subscribe message.
 
 Once you've connected, you are not subscribed to any event groups. You subscribe
 by sending a JSON payload that looks like the following:

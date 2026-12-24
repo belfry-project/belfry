@@ -21,18 +21,15 @@ The ``resource`` is a type of object within AWX (a noun), such as ``users`` or `
 
 The ``action`` is the thing you want to do (a verb). Resources generally have a base set of actions (``get``, ``list``, ``create``, ``modify``, and ``delete``), and have options corresponding to fields on the object in AWX.  Some resources have special actions, like ``job_templates launch``.
 
+Belfry adds three commands: ``awx projects launch_playbook <project> --playbook <file> --inventory <id>`` runs a playbook of a project without a job template, ``awx jobs create_job_template <job id> --name <name>`` saves a job as a job template, and ``awx hosts overview <id or name>`` shows a summary of a host.
+
 
 Getting Started
 ---------------
 
-Using |prog| requires some initial configuration. To execute AWX CLI on |RHAT| 2.5 and later, you must set your environment variable to:
-    
-    .. code:: 
-        
-        AWXKIT_API_BASE_PATH=/api/controller/
+Using |prog| requires some initial configuration. By default it talks to the API under ``/api/``; the ``AWXKIT_API_BASE_PATH`` environment variable changes that path and is normally not needed.
 
-
-Here is a simple example for interacting with an AWX or |RHAT| server:
+Here is a simple example for interacting with a Belfry server:
 
 .. code:: bash
 
@@ -41,7 +38,7 @@ Here is a simple example for interacting with an AWX or |RHAT| server:
         --conf.insecure \
         users list
 
-There are multiple ways to configure and authenticate with an AWX or |RHAT| server.  For more details, see :ref:`authentication`.
+There are multiple ways to configure and authenticate with a Belfry server.  For more details, see :ref:`authentication`.
 
 By default, |prog| prints valid JSON for successful commands.  Certain commands (such as those for printing job stdout) print raw text and do not allow for custom formatting.  For details on customizing |prog|'s output format, see :ref:`formatting`.
 
@@ -85,13 +82,13 @@ A few of the most important ones are:
     used to specify a custom output format (the default is json)
 
 ``--conf.host, CONTROLLER_HOST``
-    the full URL of the AWX/|RHAT| host (i.e., https://my.awx.example.org)
+    the full URL of the Belfry host (i.e., https://my.awx.example.org)
 
 ``-k, --conf.insecure, CONTROLLER_VERIFY_SSL``
     allows insecure server connections when using SSL
 
 ``--conf.username, CONTROLLER_USERNAME``
-    the AWX username to use for authentication
+    the Belfry username to use for authentication
 
 ``--conf.password, CONTROLLER_PASSWORD``
-    the AWX password to use for authentication
+    the Belfry password to use for authentication

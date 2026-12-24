@@ -67,6 +67,16 @@ groups, and *read* on the execution environment. The user who launched the job, 
 administrators and auditors, and administrators and auditors of the project's organization
 see the job. Relaunching needs the same access as launching.
 
+Errors
+------
+
+The request is validated like a job launch. A ``400`` response lists the problem per field:
+
+- ``playbook`` is not in the project (unless the project has an SCM type and allows branch override), or the project is in a failed state.
+- ``credentials`` may only be of the kinds ``ssh``, ``vault``, ``cloud``, ``net`` and ``kubernetes``, and only one credential per credential type.
+- ``passwords_needed_to_start`` lists the passwords that are required by the credentials but missing from ``credential_passwords``.
+- ``scm_branch`` is only accepted when the project allows branch override, and ``forks`` may not exceed ``MAX_FORKS``.
+
 Turning it off
 --------------
 
@@ -78,7 +88,7 @@ Collection and CLI
 ------------------
 
 The ``awx.awx.playbook_launch`` module and the ``awx projects launch_playbook`` CLI command
-run a playbook directly; ``awx jobs create_job_template`` saves such a job as a job template:
+run a playbook directly; the ``awx.awx.job_create_template`` module and the ``awx jobs create_job_template`` command save such a job as a job template:
 
 .. code-block:: bash
 

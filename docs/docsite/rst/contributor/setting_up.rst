@@ -2,7 +2,7 @@
 Setting up your development environment
 ========================================
 
-The AWX docs are developed using the Python toolchain. The content itself is authored in ReStructuredText (rst).
+The Belfry docs are developed using the Python toolchain. The content itself is authored in ReStructuredText (rst).
 
 Prerequisites
 ---------------
@@ -11,10 +11,10 @@ Prerequisites
     :local:
 
 
-Fork and clone the AWX repo
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+Fork and clone the Belfry repo
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-If you have not done so already, you'll need to fork the AWX repo on GitHub. For more on how to do this, see `Fork a Repo <https://help.github.com/articles/fork-a-repo/>`_.
+If you have not done so already, you'll need to fork the `Belfry repo <https://github.com/belfry-project/belfry>`_ on GitHub. For more on how to do this, see `Fork a Repo <https://help.github.com/articles/fork-a-repo/>`_.
 
 
 Install python and setuptools
@@ -63,14 +63,14 @@ If no errors are returned, then the package was installed properly.
 Run local build of the docs
 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
-To build the docs on your local machine, use the tox utility. In your forked branch of your AWX repo, run: 
+To build the docs on your local machine, use the tox utility. In your fork of the Belfry repo, run: 
 
 ::
 
 	tox -e docs  
 
 
-Access the AWX user interface
-------------------------------
+Access the Belfry user interface
+--------------------------------
 
-To access an instance of the AWX interface, refer to `Build and run the development environment <https://github.com/belfry-project/belfry/blob/main/CONTRIBUTING.md#setting-up-your-development-environment>`_ for detail. Once you have your environment setup, you can access the AWX UI by logging into it at `https://localhost:8043 <https://localhost:8043>`_, and access the API directly at `https://localhost:8043/api/ <https://localhost:8043/api/>`_.
+To access an instance of the AWX interface, refer to `Build and run the development environment <https://github.com/belfry-project/belfry/blob/main/CONTRIBUTING.md#development-environment>`_ for detail. Once you have your environment setup, you can access the Belfry UI by logging into it at `https://localhost:8043 <https://localhost:8043>`_, and access the API directly at `https://localhost:8043/api/ <https://localhost:8043/api/>`_.

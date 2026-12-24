@@ -10,7 +10,7 @@ Use the search query string parameter to perform a non-case-sensitive search wit
 
 ::
 
-    http://<server name>/api/v2/model_verbose_name?search=findme
+    http://<server name>/api/v2/groups/?search=web
 
 
 
@@ -18,5 +18,5 @@ Search across related fields:
 
 ::
 
-    http://<server name>/api/v2/model_verbose_name?related__search=findme
+    http://<server name>/api/v2/groups/?related__search=web
 

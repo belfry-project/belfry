@@ -9,8 +9,8 @@ sys.path.insert(0, os.path.abspath('./rst/rest_api/_swagger'))
 sys.path.insert(0, os.path.abspath('./rst/open_api/_redoc'))
 
 project = u'Belfry'
-copyright = u'2026, Red Hat, Inc. and the Belfry contributors'
-author = u'Red Hat'
+copyright = u'2026, Belfry contributors. Based on the AWX documentation, copyright 2023 Red Hat, Inc. and the AWX contributors'
+author = u'Belfry contributors'
 
 pubdateshort = '2026-01-07'
 pubdate = datetime.strptime(pubdateshort, '%Y-%m-%d').strftime('%B %d, %Y')
@@ -24,7 +24,7 @@ html_title = 'Belfry documentation'
 # html_short_title = None
 html_short_title = 'Belfry documentation'
 
-htmlhelp_basename = 'AWX_docs'
+htmlhelp_basename = 'Belfry_docs'
 
 # include the swagger extension to build rest api reference
 #'swagger',
