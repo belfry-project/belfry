@@ -53,7 +53,8 @@ new() {
     local image=$1
     local run=(docker run --rm -u "$(id -u)" "${common[@]}" -v "$repo:/awx_devel:Z" -v "$here:/upgrade-test:ro" -e EXPECT_TOKENS="${EXPECT_TOKENS:-kept}" -e EXPECT_LEGACY_SETTINGS="${EXPECT_LEGACY_SETTINGS:-kept}" --workdir=/awx_devel "$image")
     echo "::group::before the migration"
-    "${run[@]}" bash -c '[ -d /awx_devel/awx.egg-info ] || python3.14 /awx_devel/tools/scripts/egg_info_dev > /dev/null 2>&1; bash /upgrade-test/before.sh'
+    # no argument with a space in it: the docker command of some runners passes its arguments through a shell
+    "${run[@]}" bash /upgrade-test/before.sh
     echo "::endgroup::"
     echo "::group::migrate with the code of this checkout"
     "${run[@]}" awx-manage migrate --noinput
