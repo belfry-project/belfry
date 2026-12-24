@@ -1,4 +1,6 @@
 import pytest
+from django.conf import settings
+from django.core.cache import cache
 
 from awx.api.versioning import reverse
 from awx.main.models import AdHocCommand, AdHocCommandEvent, Group, Host, Inventory, Job, JobHostSummary, JobTemplate
@@ -101,6 +103,10 @@ def test_overview_query_count(get, admin_user, overview_host, django_assert_max_
     url = reverse('api:host_overview', kwargs={'pk': overview_host.pk})
     add_job(overview_host, JobTemplate.objects.create(name='first'))
     add_ad_hoc(overview_host)
+    # The settings memo (5s TTL, process wide) survives between tests, while the Django cache is cleared after each test. Start both empty, so
+    # the warm-up request fills the cache and a memo entry expiring during the test is refilled from the cache instead of the database.
+    settings._awx_conf_memoizedcache.clear()
+    cache.clear()
     get(url, admin_user, expect=200)  # warm up caches (settings, user roles)
     with django_assert_max_num_queries(40) as small:
         get(url, admin_user, expect=200)
