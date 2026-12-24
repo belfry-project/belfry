@@ -17,7 +17,12 @@ pytestmark = pytest.mark.django_db
 def test_plugin_discovery_only_ours():
     from ansible_base.authentication.authenticator_plugins.utils import get_authenticator_plugins
 
-    assert sorted(get_authenticator_plugins()) == ['awx.external_auth.plugins.entra_id', 'awx.external_auth.plugins.oidc', 'awx.external_auth.plugins.okta']
+    assert sorted(get_authenticator_plugins()) == [
+        'awx.external_auth.plugins.entra_id',
+        'awx.external_auth.plugins.oidc',
+        'awx.external_auth.plugins.okta',
+        'awx.external_auth.plugins.saml',
+    ]
 
 
 def test_settings_wiring(settings):
