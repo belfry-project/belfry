@@ -177,7 +177,7 @@ dynaconf==3.2.13
     #   django-ansible-base
 enum-compat==0.0.3
     # via asn1
-filelock==3.19.1
+filelock==4.3.0
     # via -r /awx_devel/requirements/requirements.in
 frozenlist==1.8.0
     # via
