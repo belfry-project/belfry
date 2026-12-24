@@ -312,3 +312,89 @@ class TestDisableLocalAuthDoesNotDependOnTheSettingsRegistry:
         finally:
             proxy.restore()
         assert awx.main.middleware.settings.DISABLE_LOCAL_AUTH is False
+
+
+class TestLoginDataCannotBeQueried:
+    """A normal user must not guess the provider ids of others or see who uses which login method through list filters."""
+
+    @pytest.fixture
+    def linked(self, client, idp, authenticator):
+        ok(idp.login(client, authenticator, sub='secret-uid-123'))
+        client.logout()
+        return AuthenticatorUser.objects.get()
+
+    PATHS = [
+        'authenticator_users__uid=secret-uid-123',
+        'authenticator_users__uid__startswith=sec',
+        'authenticator_users__uid__icontains=cret',
+        'authenticator_users__provider=1',
+        'authenticator_users__provider__name=x',
+        'authenticator_users__provider__slug__startswith=s',
+        'authenticator_users__isnull=false',
+        'authenticator_users__user=1',
+        'or__authenticator_users__uid=x',
+        'not__authenticator_users__uid=x',
+        'chain__authenticator_users__uid=x',
+        'authenticator_users__uid__search=x',
+        'social_auth__uid=x',
+        'order_by=authenticator_users__uid',
+        'order_by=-authenticator_users__provider__name',
+        'order_by=username,authenticator_users__uid',
+    ]
+
+    @pytest.mark.parametrize('query', PATHS)
+    def test_normal_user_refused_on_users(self, client, rando, linked, query):
+        client.force_login(rando)
+        resp = client.get(f'/api/v2/users/?{query}')
+        assert resp.status_code == 403, resp.content
+        assert 'secret-uid' not in resp.content.decode()
+
+    @pytest.mark.parametrize(
+        'url',
+        [
+            '/api/v2/users/?activity_stream__actor__authenticator_users__uid=x',
+            '/api/v2/teams/?created_by__authenticator_users__uid=x',
+            '/api/v2/teams/?modified_by__authenticator_users__provider=1',
+            '/api/v2/organizations/?created_by__authenticator_users__uid__startswith=s',
+            '/api/v2/organizations/?created_by__social_auth__uid=x',
+            '/api/v2/teams/?order_by=created_by__authenticator_users__uid',
+            '/api/v2/credentials/?created_by__authenticator_users__uid=x',
+            '/api/v2/projects/?created_by__authenticator_users__provider__name=x',
+        ],
+    )
+    def test_normal_user_refused_through_other_relations(self, client, rando, linked, url):
+        client.force_login(rando)
+        assert client.get(url).status_code == 403
+
+    def test_sub_lists_and_access_lists_refused(self, client, rando, linked, organization, team):
+        organization.member_role.members.add(rando)
+        client.force_login(rando)
+        for url in (
+            f'/api/v2/organizations/{organization.pk}/users/?authenticator_users__uid=x',
+            f'/api/v2/teams/{team.pk}/users/?authenticator_users__uid=x',
+            f'/api/v2/organizations/{organization.pk}/access_list/?authenticator_users__uid=x',
+            f'/api/v2/users/{rando.pk}/teams/?created_by__authenticator_users__uid=x',
+        ):
+            assert client.get(url).status_code == 403, url
+
+    def test_superuser_may_filter_and_count_linked_users(self, client, admin, linked, authenticator):
+        client.force_login(admin)
+        resp = client.get(f'/api/v2/users/?authenticator_users__provider__id={authenticator.pk}')
+        assert resp.status_code == 200 and resp.json()['count'] == 1
+        assert client.get('/api/v2/users/?authenticator_users__uid__startswith=secret').json()['count'] == 1
+        assert client.get('/api/v2/users/?order_by=authenticator_users__uid').status_code == 200
+
+    def test_normal_filters_still_work(self, client, rando, linked):
+        client.force_login(rando)
+        assert client.get('/api/v2/users/?username=nobody').status_code == 200
+        assert client.get('/api/v2/users/?username__startswith=r&order_by=-username').status_code == 200
+        assert client.get('/api/v2/teams/?created_by__username=x&order_by=name').status_code == 200
+        assert client.get('/api/v2/users/?search=rando').status_code == 200
+
+    def test_without_the_guard_the_leak_exists(self, client, rando, linked, settings):
+        """Documents what the guard prevents: the library filter alone matches on the provider id."""
+        from awx.external_auth import filters
+
+        assert filters.goes_through_restricted_model(User, 'authenticator_users__uid')
+        assert not filters.goes_through_restricted_model(User, 'username__startswith')
+        assert not filters.goes_through_restricted_model(User, 'teams__name')
