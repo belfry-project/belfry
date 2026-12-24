@@ -14,6 +14,19 @@ on:
       - release_**
       - feature_**
       - stable-**
+    # Documentation-only changes run the docs workflow (docs.yml) and need no
+    # tests or image builds. No branch protection or ruleset requires these
+    # checks today; with required checks, use a path-filter job instead,
+    # because a workflow skipped by paths-ignore leaves a required check pending.
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
+
+# Cancel superseded runs of the same pull request. Runs for pushes to main and
+# manual runs get a unique group and are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   api-schema-detection:

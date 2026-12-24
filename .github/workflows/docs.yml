@@ -2,6 +2,11 @@
 name: Docsite CI
 on:
   pull_request:
+
+# Cancel superseded runs of the same pull request.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   docsite-build:
     name: docsite test build
