@@ -9,11 +9,13 @@ Differences from the social-core / library implementation, on purpose:
 """
 
 import logging
+import time
 
 import jwt
 from django.utils.translation import gettext_lazy as _
 from social_core.backends.open_id_connect import OpenIdConnectAuth
-from social_core.exceptions import AuthMissingParameter, AuthTokenError
+from social_core.exceptions import AuthMissingParameter, AuthStateForbidden, AuthStateMissing, AuthTokenError
+from social_core.utils import constant_time_compare
 
 from ansible_base.authentication.authenticator_plugins.base import AbstractAuthenticatorPlugin
 from ansible_base.lib.serializers.fields import CharField, ListField
@@ -85,12 +87,115 @@ class OIDCLoginPlugin(ExternalLoginMixin, OpenIdConnectAuth, AbstractAuthenticat
     ID_TOKEN_MAX_AGE = 600
     USERINFO = True  # call the userinfo endpoint and merge it (the ID token still decides the identity)
 
+    # --- one login = one state, nonce and PKCE verifier, kept in the session of the browser that started it ------------
+    #
+    # social-core keeps one state and one verifier per authenticator in the session and the nonces in a table shared by
+    # everybody, and accepts any nonce of that table. A nonce (and the code that belongs to it) of another browser would
+    # then be accepted. Here every login gets its own entry {nonce, verifier} under its own state; the callback uses up
+    # the entry of its state, whatever the outcome, and the ID token must carry exactly the nonce of that entry. Logins
+    # in several tabs work side by side, and the entries survive the rotation of the session key at login.
+
+    LOGIN_LIFETIME = 600
+    MAX_OPEN_LOGINS = 10
+
+    def _logins_key(self):
+        return f'{self.name}_logins'
+
+    def _open_logins(self):
+        now = int(time.time())
+        logins = self.strategy.session_get(self._logins_key()) or {}
+        if not isinstance(logins, dict):
+            return {}
+        return {
+            state: entry
+            for state, entry in logins.items()
+            if isinstance(entry, dict) and isinstance(entry.get('created'), int) and 0 <= now - entry['created'] <= self.LOGIN_LIFETIME
+        }
+
+    def get_or_create_state(self):
+        """A new state for every login, with the nonce and the PKCE verifier of that login."""
+        state = getattr(self, '_login_state', None)
+        if state:  # the library asks twice per login (log line and redirect)
+            return state
+        logins = self._open_logins()
+        state = self.state_token()
+        logins[state] = {
+            'nonce': self.strategy.random_string(64),
+            'verifier': self.strategy.random_string(self.PKCE_DEFAULT_CODE_VERIFIER_LENGTH),
+            'created': int(time.time()),
+        }
+        for old in sorted(logins, key=lambda key: logins[key]['created'])[: max(0, len(logins) - self.MAX_OPEN_LOGINS)]:
+            del logins[old]
+        self.strategy.session_set(self._logins_key(), logins)
+        self._login_state = state
+        return state
+
+    def _started_login(self):
+        return self._open_logins()[self._login_state]
+
+    def create_code_verifier(self):
+        return self._started_login()['verifier']
+
+    def get_and_store_nonce(self, url, state):
+        return self._started_login()['nonce']
+
+    def validate_state(self):
+        """Find the login this callback belongs to and use it up (also when the rest of the login fails)."""
+        request_state = self.get_request_state()
+        if not request_state:
+            raise AuthMissingParameter(self, 'state')
+        logins = self._open_logins()
+        if not logins:
+            raise AuthStateMissing(self, 'state')
+        match = None
+        for state in logins:
+            if constant_time_compare(state, request_state):
+                match = state
+        if match is None:
+            raise AuthStateForbidden(self)
+        self._finishing_login = logins.pop(match)
+        self.strategy.session_set(self._logins_key(), logins)
+        return match
+
+    def get_code_verifier(self):
+        entry = getattr(self, '_finishing_login', None)
+        return entry['verifier'] if entry else None
+
+    def validate_claims(self, id_token):
+        """The ID token must carry the nonce of THIS login, once."""
+        self.validate_temporal_claims(id_token)
+        entry = getattr(self, '_finishing_login', None) or {}
+        expected, got = entry.get('nonce'), id_token.get('nonce')
+        entry['nonce'] = None
+        if not (isinstance(expected, str) and expected and isinstance(got, str) and constant_time_compare(expected, got)):
+            raise AuthTokenError(self, 'Incorrect id_token: nonce')
+
+    def auth_params(self, state=None):
+        params = super().auth_params(state=state)
+        if params.get('code_challenge_method') != 'S256' or not params.get('code_challenge') or not params.get('nonce'):
+            raise errors.ProviderMisconfigured(self)  # never send a login request without PKCE and nonce
+        return params
+
+    def auth_complete_params(self, state=None):
+        params = super().auth_complete_params(state=state)
+        if not params.get('code_verifier'):
+            raise AuthStateMissing(self, 'code_verifier')
+        return params
+
     # --- configuration -------------------------------------------------------------------------------------------
 
     def setting(self, name, default=None):
         """Security relevant values are fixed in the class and cannot be changed through the stored configuration."""
         if name in ('JWT_DECODE_OPTIONS', 'VALIDATE_AT_HASH', 'ID_TOKEN_MAX_AGE', 'SANITIZE_REDIRECTS', 'VERIFY_SSL', 'ID_KEY', 'ID_TOKEN_ISSUER'):
             return getattr(self, name, default)
+        if name == 'USE_PKCE':  # PKCE (S256) is part of every login and cannot be switched off or weakened by a setting
+            return True
+        if name == 'PKCE_CODE_CHALLENGE_METHOD':
+            return 'S256'
+        if name == 'PKCE_CODE_VERIFIER_LENGTH':
+            return self.PKCE_DEFAULT_CODE_VERIFIER_LENGTH
+        if name in ('STATE_PARAMETER', 'REDIRECT_STATE'):
+            return getattr(self, name)
         return super().setting(name, default)
 
     def issuer(self):
