@@ -1,6 +1,9 @@
+import collections
 import logging
 
-from awxkit.api.pages import Page
+from requests.auth import HTTPBasicAuth
+
+from awxkit.api.pages import Page, exception_from_status_code
 from awxkit.config import config
 import awxkit.exceptions as exc
 
@@ -165,3 +168,20 @@ class Base(Page):
                 delete_method()
             else:
                 raise
+
+    def get_oauth2_token(self, username='', password='', description='AWX CLI', scope='write'):
+        """Create an API token for the user, authenticating with username and password. Returns the token (it is only shown once)."""
+        default_cred = config.credentials.default
+        username = username or default_cred.username
+        password = password or default_cred.password
+        req = collections.namedtuple('req', 'headers')({})
+        HTTPBasicAuth(username, password)(req)
+        resp = self.connection.post(
+            '{0}v2/users/{1}/personal_tokens/'.format(config.api_base_path, username),
+            json={"description": description, "application": None, "scope": scope},
+            headers=req.headers,
+        )
+        if resp.ok:
+            return resp.json().pop('token', None)
+        else:
+            raise exception_from_status_code(resp.status_code)
