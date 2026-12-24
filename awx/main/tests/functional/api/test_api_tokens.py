@@ -375,3 +375,47 @@ class TestTokenIsNotSearchable:
             for query in (f'user__access_tokens__token__startswith={plain[:4]}', f'actor__access_tokens__token__startswith={plain[:4]}'):
                 response = client.get(f'{url}?{query}')
                 assert response.status_code in (200, 400), (url, query)
+
+
+@pytest.mark.django_db
+class TestApiDocumentation:
+    """The OpenAPI output (API explorer) describes tokens as a bearer scheme, offers no OAuth flows and has no OAuth endpoints."""
+
+    @pytest.fixture(scope='class')
+    def schema(self):
+        from drf_spectacular.generators import SchemaGenerator
+
+        return SchemaGenerator().get_schema(request=None, public=True)
+
+    def test_bearer_scheme(self, schema):
+        schemes = schema['components']['securitySchemes']
+        assert schemes['tokenAuth']['type'] == 'http' and schemes['tokenAuth']['scheme'] == 'bearer'
+        assert not [s for s in schemes.values() if s['type'] == 'oauth2']
+        assert 'password' not in json.dumps(schemes).lower().replace('basic', '')
+
+    def test_paths(self, schema):
+        paths = list(schema['paths'])
+        for path in ('/api/v2/tokens/', '/api/v2/tokens/{id}/', '/api/v2/users/{id}/tokens/', '/api/v2/users/{id}/personal_tokens/'):
+            assert path in paths
+        assert not [p for p in paths if '/o/' in p or 'well-known' in p or 'applications' in p or 'authorized_tokens' in p]
+
+    def test_no_token_values_in_examples(self, schema):
+        text = json.dumps(schema)
+        assert '$sha256$' not in text
+
+
+@pytest.mark.django_db
+class TestLogs:
+    def test_token_is_never_logged(self, alice, caplog):
+        import logging
+
+        with caplog.at_level(logging.DEBUG):
+            plain, data = create_token(alice, description='logged?')
+            token_hash = OAuth2AccessToken.objects.get(pk=data['id']).token
+            api(token=plain).get('/api/v2/me/')
+            api(token='wrong-' + plain).get('/api/v2/me/')
+            api(alice).patch(f'/api/v2/tokens/{data["id"]}/', {'scope': 'read'})
+            api(token=plain).post('/api/v2/tokens/', {})  # refused: read scope
+            api(alice).delete(f'/api/v2/tokens/{data["id"]}/')
+        text = caplog.text + ''.join(str(r.__dict__) for r in caplog.records)
+        assert plain not in text and token_hash not in text and 'wrong-' + plain not in text

@@ -379,15 +379,18 @@ INSTALLED_APPS = [
     'ansible_base.rbac',
     'ansible_base.feature_flags',
     'ansible_base.api_documentation',
-    # ansible_base.oauth2_provider keeps API tokens. Its models refer to the authentication models (to tell external users from local ones),
-    # so those models are installed by the app config path, which does NOT switch on the library's login machinery (middleware, backends,
-    # authenticator plugins): that is only done for the literal name 'ansible_base.authentication'.
-    'ansible_base.authentication.apps.AuthenticationConfig',
+    # API tokens
     'ansible_base.oauth2_provider',
     # Swagger UI and Redoc for the API explorer, served from Belfry's static files instead of a CDN
     'drf_spectacular_sidecar',
     'flags',
 ]
+
+# ansible_base.oauth2_provider refers to the models of ansible_base.authentication (to tell external users from local ones). When the login
+# machinery of that library is not installed ('ansible_base.authentication'), install only its models, through the app config path: the library
+# switches on its middleware, backends and authenticator plugins only for the literal name 'ansible_base.authentication'.
+if 'ansible_base.authentication' not in INSTALLED_APPS:
+    INSTALLED_APPS.append('ansible_base.authentication.apps.AuthenticationConfig')
 
 
 INTERNAL_IPS = ('127.0.0.1',)
@@ -1146,7 +1149,10 @@ OPTIONAL_UI_URL_PREFIX = ''
 # The library adds the urls of its apps by itself. For ansible_base.oauth2_provider that is its own token API (a second one next to /api/v2/tokens/),
 # the OAuth 2 authorization server at /o/ (authorize, token, revoke_token, openid-connect discovery, userinfo, logout) and /.well-known/. API tokens
 # need none of this: they are created and revoked at /api/v2/tokens/ and used as 'Authorization: Bearer <token>'. Nothing of it is mounted.
-ANSIBLE_BASE_APPS_EXCLUDE_VIEW_LIST = ['ansible_base.oauth2_provider', 'ansible_base.authentication.apps.AuthenticationConfig']
+ANSIBLE_BASE_APPS_EXCLUDE_VIEW_LIST = ['ansible_base.oauth2_provider']
+if 'ansible_base.authentication.apps.AuthenticationConfig' in INSTALLED_APPS:
+    # models only (see INSTALLED_APPS): none of its views are wanted either
+    ANSIBLE_BASE_APPS_EXCLUDE_VIEW_LIST.append('ansible_base.authentication.apps.AuthenticationConfig')
 
 # Use AWX base view, to give 401 on unauthenticated requests
 ANSIBLE_BASE_CUSTOM_VIEW_PARENT = 'awx.api.generics.APIView'
