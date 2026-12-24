@@ -14,11 +14,73 @@ def update_github_app_kind(apps, schema_editor):
     CredentialType.objects.using(db_alias).filter(namespace='github_app').update(namespace='github_app_lookup')
 
 
+def archive_legacy_auth_tables(apps, schema_editor):
+    """Keep the small login link tables as plain tables before they are dropped.
+
+    A renamed table would keep its foreign key to auth_user and block deleting users,
+    so copy the rows into new tables without constraints. Nothing is created when there is
+    nothing to keep (fresh installs).
+    """
+    connection = schema_editor.connection
+    qn = connection.ops.quote_name
+    existing = connection.introspection.table_names()
+    archives = [
+        ('main_profile', 'legacy_auth_profile', 'user_id, ldap_dn', "ldap_dn <> ''"),
+        ('sso_userenterpriseauth', 'legacy_auth_userenterpriseauth', '*', '1=1'),
+    ]
+    for source, target, columns, condition in archives:
+        if source not in existing or target in existing:
+            continue
+        with connection.cursor() as cursor:
+            cursor.execute(f'SELECT COUNT(*) FROM {qn(source)} WHERE {condition}')
+            if not cursor.fetchone()[0]:
+                continue
+            cursor.execute(f'CREATE TABLE {qn(target)} AS SELECT {columns} FROM {qn(source)} WHERE {condition}')
+
+
+def archive_oauth2(apps, schema_editor):
+    """Keep OAuth2 applications and access tokens in archive tables before the models are deleted.
+
+    Access tokens are stored only as a hash (same format as ansible_base.lib.utils.hashing.hash_string).
+    The plain token is never written to the archive. Refresh tokens are not kept.
+    Applications keep their original id and the still encrypted client_secret.
+    """
+    from ansible_base.lib.utils.hashing import hash_string
+
+    connection = schema_editor.connection
+    qn = connection.ops.quote_name
+    existing = connection.introspection.table_names()
+    App = apps.get_model('main', 'OAuth2Application')
+    Token = apps.get_model('main', 'OAuth2AccessToken')
+
+    app_table, app_target = App._meta.db_table, 'legacy_auth_oauth2application'
+    if app_table in existing and app_target not in existing and App.objects.exists():
+        with connection.cursor() as cursor:
+            cursor.execute(f'CREATE TABLE {qn(app_target)} AS SELECT * FROM {qn(app_table)}')
+
+    token_table, token_target = Token._meta.db_table, 'legacy_auth_oauth2accesstoken'
+    if token_table in existing and token_target not in existing and Token.objects.exists():
+        wanted = ['id', 'user_id', 'application_id', 'scope', 'expires', 'created', 'modified', 'description', 'last_used']
+        with connection.cursor() as cursor:
+            # application_id was added by the oauth2_provider app's own migrations, so it only exists in databases that came from AWX
+            present = {c.name for c in connection.introspection.get_table_description(cursor, token_table)}
+            columns = ', '.join(qn(c) for c in wanted if c in present)
+            cursor.execute(f'CREATE TABLE {qn(token_target)} AS SELECT {columns} FROM {qn(token_table)}')
+            cursor.execute(f'ALTER TABLE {qn(token_target)} ADD COLUMN token_sha256 varchar(255)')
+            for pk, token in Token.objects.values_list('pk', 'token').iterator():
+                if token:
+                    cursor.execute(f'UPDATE {qn(token_target)} SET token_sha256 = %s WHERE id = %s', [hash_string(token, algo="sha256"), pk])
+
+
 class Migration(migrations.Migration):
     dependencies = [
         ('main', '0203_remove_team_of_teams'),
     ]
     operations = [
+        # Keep ldap_dn and the RADIUS/TACACS+/SAML user links in archive tables (not used by Belfry itself)
+        migrations.RunPython(archive_legacy_auth_tables, migrations.RunPython.noop),
+        # Must run before the RemoveField/DeleteModel operations on the OAuth2 models below
+        migrations.RunPython(archive_oauth2, migrations.RunPython.noop),
         migrations.DeleteModel(
             name='Profile',
         ),
