@@ -19,6 +19,7 @@ from rest_framework.exceptions import ParseError, PermissionDenied
 
 # django-ansible-base
 from ansible_base.lib.utils.validation import to_python_boolean
+from ansible_base.oauth2_provider.models import OAuth2AccessToken
 from ansible_base.rbac.models import RoleEvaluation
 from ansible_base.rbac.policies import visible_users
 from ansible_base.rbac import permission_registry
@@ -440,7 +441,10 @@ class BaseAccess(object):
 
             # Actions not possible for reason unrelated to RBAC
             # Cannot copy with validation errors, or update a manual group/project
-            if display_method in ['copy', 'start', 'schedule'] and isinstance(obj, JobTemplate):
+            if 'write' not in getattr(self.user, 'oauth_scopes', ['write']):
+                user_capabilities[display_method] = False  # Read tokens cannot take any actions
+                continue
+            elif display_method in ['copy', 'start', 'schedule'] and isinstance(obj, JobTemplate):
                 if obj.validation_errors:
                     user_capabilities[display_method] = False
                     continue
@@ -754,6 +758,35 @@ class UserAccess(BaseAccess):
 
         logger.error('Unexpected attempt to de-associate {} from a user.'.format(sub_obj))
         return False
+
+
+class OAuth2AccessTokenAccess(BaseAccess):
+    """
+    API tokens (personal access tokens). OAuth applications are not supported, so there are only personal tokens.
+    I can read, change (description and scope) or delete a token when:
+     - I am the user of the token.
+     - I am a superuser (to revoke the token of somebody else). System auditors can read all tokens.
+    I can create a token for myself, nobody can create a token for somebody else.
+    The token itself is never readable: it is stored as a hash and shown only once, when it is created.
+    """
+
+    model = OAuth2AccessToken
+    select_related = ('user',)
+
+    def filtered_queryset(self):
+        return self.model.objects.filter(user=self.user)
+
+    def can_delete(self, obj):
+        return bool(self.user.is_superuser or obj.user_id == self.user.pk)
+
+    def can_change(self, obj, data):
+        return self.can_delete(obj)
+
+    def can_add(self, data):
+        owner = (data or {}).get('user')
+        if owner is not None and getattr(owner, 'pk', owner) not in (self.user.pk, str(self.user.pk)):
+            return False  # tokens are only created for yourself
+        return True
 
 
 class OrganizationAccess(NotificationAttachMixin, BaseAccess):

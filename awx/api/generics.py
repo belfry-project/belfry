@@ -51,6 +51,7 @@ from awx.main.utils.proxy import is_proxy_in_headers, delete_headers_starting_wi
 from awx.main.views import ApiErrorView
 from awx.api.serializers import ResourceAccessListElementSerializer, CopySerializer
 from awx.api.versioning import URLPathVersioning
+from awx.api.authentication import enforce_token_restrictions
 from awx.api.metadata import SublistAttachDetatchMetadata, Metadata
 from awx.conf import settings_registry
 
@@ -389,6 +390,12 @@ class APIView(views.APIView):
             if 'version' in kwargs:
                 kwargs.pop('version')
         return super(APIView, self).dispatch(request, *args, **kwargs)
+
+    def check_permissions(self, request):
+        # Runs for every AWX view, whatever its permission_classes are, so a token that was handed out
+        # with a limited scope can never do more than that scope allows (a `read` token can not change anything).
+        enforce_token_restrictions(request)
+        return super(APIView, self).check_permissions(request)
 
 
 class GenericAPIView(generics.GenericAPIView, APIView):

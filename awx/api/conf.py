@@ -44,6 +44,35 @@ register(
     category_slug='authentication',
 )
 register(
+    'API_TOKEN_EXPIRE_SECONDS',
+    field_class=fields.IntegerField,
+    min_value=60,
+    max_value=315360000,  # 10 years
+    label=_('API token lifetime'),
+    help_text=_(
+        'How long a new API token stays valid, in seconds. The default is one year (31536000). '
+        'This only applies to tokens created after the change: existing tokens keep the expiry they were created with. '
+        'Expired tokens are refused and removed automatically.'
+    ),
+    category=_('Authentication'),
+    category_slug='authentication',
+    unit=_('seconds'),
+)
+register(
+    'ALLOW_OAUTH2_FOR_EXTERNAL_USERS',
+    field_class=fields.BooleanField,
+    default=False,
+    label=_('Allow API tokens for users of external login providers'),
+    help_text=_(
+        'If off (the default), users who sign in through an external identity provider (for example Okta or Microsoft Entra ID) '
+        'can not create API tokens, and their existing tokens are refused. '
+        'Turn this on only if you accept that a token keeps working after the person was disabled or removed at the identity provider. '
+        'For automation use a local service account with its own token instead.'
+    ),
+    category=_('Authentication'),
+    category_slug='authentication',
+)
+register(
     'LOGIN_REDIRECT_OVERRIDE',
     field_class=fields.CharField,
     allow_blank=True,

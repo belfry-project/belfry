@@ -39,6 +39,10 @@ from rest_framework import serializers
 from rest_framework import validators
 from rest_framework.utils.serializer_helpers import ReturnList
 
+# OAuth2 (API tokens)
+from oauthlib import oauth2
+from oauthlib.common import generate_token
+
 # Django-Polymorphic
 from polymorphic.models import PolymorphicModel
 
@@ -47,13 +51,14 @@ from ansible_base.lib.serializers.mixins import CleanTextMixin
 from ansible_base.lib.utils.models import get_type_for_model
 from ansible_base.lib.utils.settings import get_setting
 from ansible_base.lib.utils.validation import DEFAULT_NAME_FIELDS
+from ansible_base.oauth2_provider.models import OAuth2AccessToken
 from ansible_base.rbac.models import RoleEvaluation, ObjectRole
 from ansible_base.rbac import permission_registry
 
 # AWX
 from awx.api.validation_patterns import inject_patterns_into_field_list
 from awx.main.access import get_user_capabilities
-from awx.main.constants import ACTIVE_STATES, org_role_to_permission
+from awx.main.constants import ACTIVE_STATES, CENSOR_VALUE, org_role_to_permission
 from awx.main.models import (
     ActivityStream,
     AdHocCommand,
@@ -1383,6 +1388,8 @@ class UserSerializer(CleanTextMixin, BaseSerializer):
                 roles=self.reverse('api:user_roles_list', kwargs={'pk': obj.pk}),
                 activity_stream=self.reverse('api:user_activity_stream_list', kwargs={'pk': obj.pk}),
                 access_list=self.reverse('api:user_access_list', kwargs={'pk': obj.pk}),
+                tokens=self.reverse('api:o_auth2_token_list', kwargs={'pk': obj.pk}),
+                personal_tokens=self.reverse('api:user_personal_token_list', kwargs={'pk': obj.pk}),
             )
         )
         return res
@@ -1397,6 +1404,84 @@ class UserActivityStreamSerializer(UserSerializer):
     class Meta:
         model = User
         fields = ('*', '-is_system_auditor')
+
+
+class OAuth2TokenSerializer(BaseSerializer):
+    """
+    API tokens (personal access tokens). The token itself is stored as a hash: it is returned once, in the response to
+    the POST that creates it, and never again. Every other response shows a placeholder.
+    """
+
+    token = serializers.SerializerMethodField()
+    ALLOWED_SCOPES = ['read', 'write']
+    show_capabilities = ['edit', 'delete']
+
+    class Meta:
+        model = OAuth2AccessToken
+        fields = ('*', '-name', 'description', 'user', 'token', 'application', 'expires', 'scope', 'last_used')
+        read_only_fields = ('user', 'token', 'application', 'expires', 'last_used')
+        extra_kwargs = {'scope': {'allow_null': False, 'required': False}}
+
+    def get_url(self, obj):
+        if obj is None or not obj.pk:
+            return ''
+        return self.reverse('api:o_auth2_token_detail', kwargs={'pk': obj.pk})
+
+    def get_token(self, obj):
+        # Only the object that was created by this request still knows the plain token (see create)
+        request = self.context.get('request', None)
+        plain = getattr(obj, '_plain_token', None)
+        if request is not None and request.method == 'POST' and plain:
+            return plain
+        return CENSOR_VALUE
+
+    def get_related(self, obj):
+        ret = super(OAuth2TokenSerializer, self).get_related(obj)
+        if obj.user_id:
+            ret['user'] = self.reverse('api:user_detail', kwargs={'pk': obj.user_id})
+        return ret
+
+    def _is_valid_scope(self, value):
+        if not value or (not isinstance(value, str)):
+            return False
+        words = value.split()
+        for word in words:
+            if words.count(word) > 1:
+                return False  # do not allow duplicates
+            if word not in self.ALLOWED_SCOPES:
+                return False
+        return True
+
+    def validate_scope(self, value):
+        if not self._is_valid_scope(value):
+            raise serializers.ValidationError(_('Must be a simple space-separated string with allowed scopes {}.').format(self.ALLOWED_SCOPES))
+        return value
+
+    def validate(self, attrs):
+        if self.initial_data.get('application') not in (None, '', 0):
+            raise serializers.ValidationError({'application': _('OAuth applications are not supported, tokens are always personal access tokens.')})
+        return super(OAuth2TokenSerializer, self).validate(attrs)
+
+    def create(self, validated_data):
+        validated_data['user'] = self.context['request'].user
+        validated_data['application'] = None
+        validated_data['expires'] = now() + timedelta(seconds=settings.API_TOKEN_EXPIRE_SECONDS)
+        plain = generate_token()
+        validated_data['token'] = plain
+        try:
+            obj = super(OAuth2TokenSerializer, self).create(validated_data)
+        except oauth2.AccessDeniedError as e:
+            raise PermissionDenied(str(e))
+        # The model replaced the token by its hash when it saved. Keep the plain value on the object for this response only.
+        obj._plain_token = plain
+        return obj
+
+
+class OAuth2TokenDetailSerializer(OAuth2TokenSerializer):
+    """Only the description and the scope of a token can be changed."""
+
+    class Meta:
+        read_only_fields = ('*', 'user', 'application')
 
 
 class OrganizationSerializer(CleanTextMixin, BaseSerializer, OpaQueryPathMixin):

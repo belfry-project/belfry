@@ -1454,6 +1454,18 @@ def deep_copy_model_obj(model_module, model_name, obj_pk, new_obj_pk, user_pk, p
         update_inventory_computed_fields.delay(new_obj.id)
 
 
+@task(queue=get_task_queuename, timeout=600, on_duplicate='discard')
+def cleanup_expired_tokens():
+    """Remove API tokens that expired a while ago. Expired tokens are refused whether or not this has run."""
+    from awx.main.utils.api_tokens import delete_expired_tokens
+
+    with advisory_lock('cleanup_expired_tokens', wait=False) as acquired:
+        if acquired is False:
+            logger.debug("Not running cleanup_expired_tokens, another task holds lock")
+            return
+        delete_expired_tokens()
+
+
 @task(queue=get_task_queuename, timeout=3600, on_duplicate='discard')
 def periodic_resource_sync():
     if not getattr(settings, 'RESOURCE_SERVER', None):
