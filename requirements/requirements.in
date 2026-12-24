@@ -66,6 +66,9 @@ requests
 slack-sdk
 social-auth-app-django==5.4.1  # external login (OIDC); same pin as django-ansible-base's authentication extra, which is not installed (no LDAP/SAML packages)
 social-auth-core>=5.1.1,<6  # idem
+python3-saml>=1.16.0  # SAML login; the library's pin (1.16.0 with xmlsec 1.3.14) is not used
+xmlsec>=1.3.18  # SAML login; wheels for cp314 amd64 and arm64
+lxml>=6.2,<7  # SAML login
 twilio
 twisted[tls]>=24.7.0  # CVE-2024-41810
 urllib3>=2.8.0
