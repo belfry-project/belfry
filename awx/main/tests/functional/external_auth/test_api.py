@@ -130,11 +130,11 @@ class TestCreation:
     def test_only_our_plugin_types(self, client, admin):
         client.force_login(admin)
         plugins = client.get('/api/v2/authenticator_plugins/').json()['authenticators']
-        assert sorted(p['type'] for p in plugins) == [ENTRA, OIDC, OKTA]
+        assert sorted(p['type'] for p in plugins) == [ENTRA, OIDC, OKTA, 'awx.external_auth.plugins.saml']
         for t in (
             'ansible_base.authentication.authenticator_plugins.local',
             'ansible_base.authentication.authenticator_plugins.azuread',
-            'ansible_base.authentication.authenticator_plugins.saml',
+            'ansible_base.authentication.authenticator_plugins.saml',  # the library plugin; ours is plugins.saml
         ):
             body = oidc_body()
             body['type'] = t
@@ -145,7 +145,9 @@ class TestCreation:
         for plugin in client.get('/api/v2/authenticator_plugins/').json()['authenticators']:
             names = {f['name'] for f in plugin['configuration_schema']}
             assert 'ADDITIONAL_UNVERIFIED_ARGS' not in names
-            assert {'KEY', 'SECRET', 'LINK_EXISTING_USERS', 'CALLBACK_URL'} <= names
+            assert {'LINK_EXISTING_USERS', 'CALLBACK_URL'} <= names
+            if not plugin['type'].endswith('.saml'):
+                assert {'KEY', 'SECRET'} <= names
 
     def test_unsupported_keys_rejected(self, client, admin):
         client.force_login(admin)

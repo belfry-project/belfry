@@ -89,3 +89,24 @@ class ProviderMisconfigured(ExternalLoginError):
 class FederatedTokenUnavailable(ExternalLoginError):
     code = 'federated_token_unavailable'
     default_message = _('This login method uses a federated credential, but the service account token file of Belfry could not be read.')
+
+
+class InvalidLoginState(ExternalLoginError):
+    """The callback does not belong to a login that this browser started (unsolicited, expired, repeated or foreign)."""
+
+    code = 'invalid_state'
+    default_message = _('The login session expired or does not belong to this browser. Start the login again.')
+
+
+class SamlResponseRejected(InvalidIdentityToken):
+    """A SAML response that failed validation. `reason` is for the log only; the redirect only carries the code."""
+
+    def __init__(self, backend=None, reason='', message=None):
+        super().__init__(backend, message)
+        self.reason = reason
+
+
+class NoStableIdentifier(ProviderMisconfigured):
+    default_message = _(
+        'The identity provider did not send a stable user identifier: a persistent NameID, or the attribute configured as user id, is required.'
+    )

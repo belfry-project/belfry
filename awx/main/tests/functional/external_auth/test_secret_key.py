@@ -40,3 +40,16 @@ def test_regenerate_with_custom_key(authenticator, monkeypatch):
 
 def test_regenerate_without_authenticators(db):
     call_command('regenerate_secret_key')
+
+
+def test_regenerate_secret_key_reencrypts_the_saml_private_key(make_saml_authenticator, settings):
+    from awx.main.tests.functional.external_auth.fake_saml_idp import make_key_and_cert
+
+    key, cert = make_key_and_cert('sp')
+    auth = make_saml_authenticator(SP_PUBLIC_CERT=cert, SP_PRIVATE_KEY=key.decode())
+    old = settings.SECRET_KEY
+    new = call_command('regenerate_secret_key')
+    raw = Authenticator.objects.filter(pk=auth.pk).values_list('configuration', flat=True).get()['SP_PRIVATE_KEY']
+    assert _fernet(new).decrypt_string(raw) == key.decode()
+    with pytest.raises(InvalidToken):
+        _fernet(old).decrypt_string(raw)

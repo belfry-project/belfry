@@ -87,11 +87,23 @@ class ExternalLoginMiddleware(SocialExceptionHandlerMiddleware):
 
     def process_response(self, request, response):
         match = getattr(request, 'resolver_match', None)
+        if match is not None and match.namespace == 'social' and match.url_name == 'begin':
+            cookie = getattr(request, '_external_login_cookie', None)
+            if cookie:
+                response.set_cookie(**cookie)  # SAML: binds the login to this browser, see plugins/saml.py
+            return response
         if match is None or match.namespace != 'social' or match.url_name != 'complete':
             return response
+        clear = getattr(request, '_external_login_clear_cookie', None)
+        if clear:
+            # the same attributes as when it was set, otherwise a SameSite=None cookie is not replaced by the browser
+            response.set_cookie(clear['key'], '', max_age=0, path=clear['path'], secure=True, httponly=True, samesite='None')
         user = getattr(request, 'user', None)
         if user is not None and user.is_authenticated:
             if response.status_code in (301, 302, 303, 307, 308):
+                target = getattr(request, '_external_login_next', '')
+                if target:
+                    response['Location'] = target  # sanitized when the login was started (SAML keeps it server side)
                 response.set_cookie(
                     'userLoggedIn', 'true', secure=getattr(settings, 'SESSION_COOKIE_SECURE', False), samesite=getattr(settings, 'USER_COOKIE_SAMESITE', 'Lax')
                 )
