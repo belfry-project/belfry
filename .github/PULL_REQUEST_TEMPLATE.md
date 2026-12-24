@@ -7,6 +7,8 @@ If you are fixing an existing issue, please include "Fixes #nnn" or
 the change does.
 -->
 
+<!--- Does this change behaviour compared with AWX 24.6.1? Then update https://belfry-project.github.io/docs/changes-since-awx/ (docs/changes-since-awx.md in belfry-project.github.io). Not needed otherwise. -->
+
 ##### ISSUE TYPE
 <!--- Pick one below and delete the rest: -->
  - Breaking Change 
