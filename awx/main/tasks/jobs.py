@@ -18,6 +18,7 @@ import urllib.parse as urlparse
 
 # Django
 from django.conf import settings
+from django.db import DatabaseError, InterfaceError
 
 # Shared code for the AWX platform
 from awx_plugins.interfaces._temporary_private_container_api import CONTAINER_ROOT, get_incontainer_path
@@ -89,7 +90,7 @@ from awx.main.utils.common import (
 )
 from awx.conf.license import get_license
 from awx.main.utils.handlers import SpecialInventoryHandler
-from awx.main.utils.update_model import update_model
+from awx.main.utils.update_model import update_model, wait_for_database
 
 # Django flags
 from flags.state import flag_enabled
@@ -216,7 +217,9 @@ def _finalize_job_run(model, pk, runner_callback, status, extra_fields=None):
     all_fields = runner_callback.get_delayed_update_fields()
     if extra_fields:
         all_fields.update(extra_fields)
-    instance = update_model(model, pk, status=status, select_for_update=True, **all_fields)
+    # The run is over; only the database is missing. Keep trying much longer than for updates during the run.
+    max_attempts = int(settings.DISPATCHER_DB_FINAL_UPDATE_TOLERANCE / 5)
+    instance = update_model(model, pk, _max_attempts=max_attempts, status=status, select_for_update=True, **all_fields)
     if not instance:
         return None
     if (instance.host_status_counts is not None) or (not runner_callback.wrapup_event_dispatched):
@@ -658,6 +661,31 @@ class BaseTask(object):
     def should_use_fact_cache(self):
         return False
 
+    def _retry_post_run_hook_after_outage(self, status):
+        """The post-run hook failed on a database error: wait for the database and run it once more.
+
+        If it still fails, a successful run is reported as error, because what the hook was
+        meant to save is unknown.
+        """
+        unsure = 'Post-run processing could not be completed because the database was unavailable, so the result of this job is uncertain.'
+        try:
+            if wait_for_database(settings.DISPATCHER_DB_FINAL_UPDATE_TOLERANCE):
+                self.post_run_hook(self.instance, status)
+                return status
+        except PostRunError as exc:
+            if status == 'successful':
+                status = exc.status
+                self.runner_callback.delay_update(job_explanation=exc.args[0])
+                if exc.tb:
+                    self.runner_callback.delay_update(result_traceback=exc.tb)
+            return status
+        except Exception:
+            logger.exception('{} Post run hook errored again after the database outage.'.format(self.instance.log_format))
+        if status == 'successful':
+            status = 'error'
+            self.runner_callback.delay_update(job_explanation=unsure)
+        return status
+
     @with_path_cleanup
     @with_signal_handling
     def run(self, pk, **kwargs):
@@ -866,15 +894,21 @@ class BaseTask(object):
                 self.runner_callback.delay_update(job_explanation=exc.args[0])
                 if exc.tb:
                     self.runner_callback.delay_update(result_traceback=exc.tb)
+        except (DatabaseError, InterfaceError):
+            logger.exception('{} Post run hook errored because the database was unavailable.'.format(self.instance.log_format))
+            status = self._retry_post_run_hook_after_outage(status)
         except Exception:
             logger.exception('{} Post run hook errored.'.format(self.instance.log_format))
 
         self.private_data_dir = private_data_dir
+        finalized = False
         try:
             self.instance = _finalize_job_run(self.model, pk, self.runner_callback, status)
+            finalized = True
         finally:
-            # Guarantee work unit release even if finalization throws
-            if receptor_job and getattr(receptor_job, 'work', None):
+            # Release the work unit once the final status is saved. If it could not be saved, keep the
+            # unit: the heartbeat adopts the job, replays its events and saves the real result.
+            if finalized and receptor_job and getattr(receptor_job, 'work', None):
                 try:
                     receptor_job._receptor_release_work(receptor_job.work, status)
                 except Exception:

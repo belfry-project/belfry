@@ -15,8 +15,8 @@ import yaml
 # Django
 from django.conf import settings
 from django.db import connections
-from django.db.models import Exists, OuterRef
-from django.utils.timezone import now
+from django.db.models import Exists, Max, OuterRef
+from django.utils.timezone import now, timedelta
 
 # Runner
 import ansible_runner
@@ -1117,6 +1117,35 @@ def _compute_adoption_dedup(job):
     return safe_threshold, collision_zone
 
 
+def _end_job_with_lost_unit(job, unit_id, clock=None):
+    """End an orphaned running job whose work unit no longer exists.
+
+    A job canceled in the meantime ends canceled at once. Any other job ends as error once it has been
+    silent for JOB_ORPHAN_GRACE_SECONDS, never as successful: whether it finished is unknown, and its
+    events may be incomplete (see event_processing_finished).
+    """
+    from awx.main.dispatch import reaper
+
+    job.refresh_from_db(fields=['status', 'cancel_flag', 'modified'])
+    if job.status != 'running':
+        return
+    if job.cancel_flag:
+        logger.warning(f'Job {job.id}: work unit {unit_id} is gone and the job was canceled, marking it canceled')
+        reaper.reap_job(job, 'canceled', job_explanation='The job was canceled while no task was running it.')
+        return
+    last_event_time = job.get_event_queryset().aggregate(Max('created'))['created__max']
+    silent_since = last_event_time or job.started or job.modified
+    if silent_since < (clock or now)() - timedelta(seconds=settings.JOB_ORPHAN_GRACE_SECONDS):
+        logger.error(f'Job {job.id}: work unit {unit_id} is gone and no task runs the job, marking it error')
+        reaper.reap_job(
+            job,
+            'error',
+            job_explanation='The job stopped being tracked and its work unit no longer exists, so its result is unknown. Its events may be incomplete.',
+        )
+    else:
+        logger.warning(f'Job {job.id}: work unit {unit_id} is gone, waiting for the grace period before marking the job error')
+
+
 def reattach_to_work_unit(job, work: ReceptorWork, clock=None):
     """Reconnect to a receptor work unit and stream events in real-time until it completes.
 
@@ -1133,7 +1162,12 @@ def reattach_to_work_unit(job, work: ReceptorWork, clock=None):
     # Check state for logging — no longer a gate. We stream regardless.
     try:
         unit_status = work.status(unit_id)
-    except Exception:
+    except Exception as exc:
+        if WorkUnitError._MESSAGE in str(exc):
+            # The unit is gone, for example released after the job's final status could not be saved.
+            # Nothing can be replayed and nothing else will finish this job.
+            _end_job_with_lost_unit(job, unit_id, clock)
+            return False
         logger.warning(f'Cannot get receptor status for work unit {unit_id} (job {job.id}), deferring adoption')
         return False
 
@@ -1162,6 +1196,7 @@ def reattach_to_work_unit(job, work: ReceptorWork, clock=None):
 
     process_phase_failed = False
     res = None
+    finalize_failed = False
     try:
         res = receptor_job._process_phase(work)  # blocks until unit completes
     except Exception:
@@ -1191,8 +1226,13 @@ def reattach_to_work_unit(job, work: ReceptorWork, clock=None):
                 state_name = ''
             exit_code = _get_adoption_exit_code(unit_status, state_name)
             _finalize_adopted_job(job, callback, exit_code, process_phase_failed, clock=clock)
+    except Exception:
+        # Keep the unit: the next adoption replays it and saves the status again.
+        finalize_failed = True
+        raise
     finally:
-        receptor_job._receptor_release_work(work, getattr(res, 'status', 'error'))
+        if not finalize_failed:
+            receptor_job._receptor_release_work(work, getattr(res, 'status', 'error'))
         shutil.rmtree(private_data_dir, ignore_errors=True)
 
     return True

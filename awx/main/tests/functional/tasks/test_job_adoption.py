@@ -195,7 +195,6 @@ def orphan(me_inst):
     return Job.objects.create(controller_node=me_inst.hostname, status='running', work_unit_id=UNIT, started=now() - timedelta(seconds=60))
 
 
-@pytest.mark.xfail(strict=True, reason='AAP-96828: an error while finalizing a resumed job releases its unit and strands the job')
 @pytest.mark.django_db
 def test_finalize_error_is_retried_on_the_next_adoption(orphan):
     """Finalize strand. The first adoption streams the whole unit, then finalization raises. Today the
@@ -338,7 +337,6 @@ def test_cancel_requested_while_orphaned_cancels_the_unit(me_inst):
     assert job.status == 'canceled'
 
 
-@pytest.mark.xfail(strict=True, reason='AAP-96835: canceling a job while it is finalized after a resume leaves it running forever')
 @pytest.mark.django_db
 def test_canceled_job_whose_unit_is_gone_is_finalized_canceled(me_inst):
     """Cancel during the adopter's finalize. The cancel stopped the adoption after the unit was

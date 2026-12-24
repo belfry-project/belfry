@@ -1,4 +1,4 @@
-from django.db import transaction, DatabaseError, InterfaceError
+from django.db import connection, transaction, DatabaseError, InterfaceError
 from django.core.exceptions import ObjectDoesNotExist
 
 import logging
@@ -7,6 +7,16 @@ import time
 from awx.main.tasks.signals import signal_callback
 
 logger = logging.getLogger('awx.main.tasks.utils')
+
+
+def drop_broken_connection():
+    """Close the connection if it broke, so that the next query opens a new one.
+
+    Django keeps using a connection that broke during an outage; the dispatcher does this before
+    each task, but a job runs for a long time. A transaction in progress is left alone.
+    """
+    if not connection.in_atomic_block:
+        connection.close_if_unusable_or_obsolete()
 
 
 def update_model(model, pk, _attempt=0, _max_attempts=5, select_for_update=False, **updates):
@@ -45,7 +55,33 @@ def update_model(model, pk, _attempt=0, _max_attempts=5, select_for_update=False
                 time.sleep(1)
                 if signal_callback():
                     raise RuntimeError(f'Could not fetch {pk} because of receiving abort signal')
-            return update_model(model, pk, _attempt=_attempt + 1, _max_attempts=_max_attempts, **updates)
+            # A connection that broke during an outage stays broken after the database is back.
+            # Drop it so the retry opens a new one (same as the dispatcher does before each task).
+            drop_broken_connection()
+            return update_model(model, pk, _attempt=_attempt + 1, _max_attempts=_max_attempts, select_for_update=select_for_update, **updates)
         else:
             logger.warning(f'Failed to update {model._meta.object_name} pk={pk} after {_attempt} retries.')
             raise
+
+
+def wait_for_database(tolerance_seconds, interval=5):
+    """Block until a new database connection works, for at most tolerance_seconds.
+
+    Returns True when the database answers, False when it is still unreachable.
+    Raises RuntimeError when an abort signal arrives while waiting.
+    """
+    deadline = time.monotonic() + tolerance_seconds
+    while True:
+        try:
+            drop_broken_connection()
+            with connection.cursor() as cursor:
+                cursor.execute('SELECT 1')
+            return True
+        except (DatabaseError, InterfaceError) as e:
+            logger.debug('Database still unavailable: %s', e)
+        if time.monotonic() >= deadline:
+            return False
+        for i in range(interval):
+            time.sleep(1)
+            if signal_callback():
+                raise RuntimeError('Stopped waiting for the database because of receiving abort signal')
