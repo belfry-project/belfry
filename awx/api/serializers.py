@@ -137,7 +137,7 @@ from awx.api.fields import BooleanNullField, CharNullField, ChoiceNullField, Ver
 
 # AWX Utils
 from awx.api.validators import HostnameRegexValidator, contains_path_traversal
-from awx.external_auth.accounts import external_account_name, is_external_account
+from awx.external_auth.accounts import external_account_name, external_account_names, is_external_account
 
 logger = logging.getLogger('awx.api.serializers')
 
@@ -1269,6 +1269,17 @@ class UserSerializer(CleanTextMixin, BaseSerializer):
         return ret
 
     def get_external_account(self, obj):
+        # One query for a whole page of users instead of one per user.
+        cache = self.context.get('_external_accounts')
+        if cache is None:
+            parent = self.parent
+            objs = list(parent.instance) if isinstance(parent, serializers.ListSerializer) and parent.instance is not None else [obj]
+            ids = [o.pk for o in objs if getattr(o, 'pk', None)]
+            cache = (set(ids), external_account_names(ids))
+            self.context['_external_accounts'] = cache
+        ids, names = cache
+        if obj.pk in ids:
+            return names.get(obj.pk)
         return external_account_name(obj)
 
     def get_validation_exclusions(self, obj=None):
