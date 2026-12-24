@@ -38,7 +38,7 @@ attrs==25.4.0
     #   referencing
     #   service-identity
     #   twisted
-autobahn==24.4.2
+autobahn==26.7.1
     # via daphne
 autocommand==2.2.2
     # via jaraco-text
