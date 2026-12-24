@@ -9,8 +9,8 @@ from ansible_base.lib.utils.hashing import hash_string
 
 from awx.main.tests.functional.api.test_api_tokens import api
 
-LATEST = ('main', '0213_import_api_tokens')
-BEFORE = ('main', '0212_create_metrics_utility_functions')
+LATEST = ('main', '0214_import_api_tokens')
+BEFORE = ('main', '0213_convert_system_auditor_definition')
 ARCHIVE = 'legacy_auth_oauth2accesstoken'
 
 
@@ -151,7 +151,7 @@ class TestImportApiTokens:
 
         from django.db import connection as conn
 
-        module = importlib.import_module('awx.main.migrations.0213_import_api_tokens')
+        module = importlib.import_module('awx.main.migrations.0214_import_api_tokens')
         with conn.schema_editor() as editor:
             module.import_personal_tokens(state.apps, editor)
         assert state.apps.get_model('dab_oauth2_provider', 'OAuth2AccessToken').objects.count() == 1
@@ -166,3 +166,46 @@ class TestImportApiTokens:
                 archive_row(i, f'token-{i}', alice.pk)
         state = migrator.apply_tested_migration(LATEST)
         assert state.apps.get_model('dab_oauth2_provider', 'OAuth2AccessToken').objects.count() == 1200
+
+
+@pytest.fixture
+def no_archive_tables():
+    # the migration reverse is a no-op, so archive tables of an earlier test survive in the test database
+    with connection.cursor() as cursor:
+        for table in ('legacy_auth_profile', 'legacy_auth_userenterpriseauth', 'legacy_auth_oauth2application', ARCHIVE):
+            cursor.execute(f'DROP TABLE IF EXISTS {table}')
+
+
+@pytest.mark.django_db
+@pytest.mark.usefixtures('no_archive_tables')
+class TestFromAwx24:
+    """A database with the AWX 24.6.1 token tables: migration 0204 archives the tokens (hash only), 0214 imports the personal ones."""
+
+    def test_original_plain_token_works_after_both_migrations(self, migrator):
+        old = migrator.apply_initial_migration(('main', '0203_remove_team_of_teams'))
+        User = old.apps.get_model('auth', 'User')
+        App = old.apps.get_model('main', 'OAuth2Application')
+        Token = old.apps.get_model('main', 'OAuth2AccessToken')
+        user = User.objects.create(username='alice')
+        app = App.objects.create(name='app', user=user, client_type='confidential', authorization_grant_type='password', redirect_uris='')
+        in_a_year = now() + timedelta(days=365)
+        Token.objects.create(user=user, token='awx-24-personal-write', scope='write', expires=in_a_year, description='ci')
+        Token.objects.create(user=user, token='awx-24-personal-read', scope='read', expires=in_a_year)
+        Token.objects.create(user=user, token='awx-24-expired', scope='write', expires=now() - timedelta(days=1))
+        app_token = Token.objects.create(user=user, token='awx-24-of-an-application', scope='write', expires=in_a_year)
+        with connection.cursor() as cursor:
+            # in databases that came from AWX this column was added by the oauth2_provider app
+            cursor.execute('ALTER TABLE main_oauth2accesstoken ADD COLUMN application_id integer')
+            cursor.execute('UPDATE main_oauth2accesstoken SET application_id = %s WHERE id = %s', [app.pk, app_token.pk])
+
+        migrator.apply_tested_migration(LATEST)
+
+        assert api(token='awx-24-personal-write').get('/api/v2/me/').data['results'][0]['username'] == 'alice'
+        assert api(token='awx-24-personal-write').post('/api/v2/tokens/', {'description': 'new'}).status_code == 201
+        assert api(token='awx-24-personal-read').get('/api/v2/me/').status_code == 200
+        assert api(token='awx-24-personal-read').post('/api/v2/tokens/', {}).status_code == 403
+        assert api(token='awx-24-expired').get('/api/v2/me/').status_code == 401
+        assert api(token='awx-24-of-an-application').get('/api/v2/me/').status_code == 401
+        # the archive tables stay for the record
+        tables = connection.introspection.table_names()
+        assert 'legacy_auth_oauth2accesstoken' in tables and 'legacy_auth_oauth2application' in tables

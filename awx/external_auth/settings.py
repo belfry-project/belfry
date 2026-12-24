@@ -23,6 +23,7 @@ PIPELINE = (
 
 DAB_EXCEPTION_MIDDLEWARE = 'ansible_base.authentication.middleware.SocialExceptionHandlerMiddleware'
 OWN_EXCEPTION_MIDDLEWARE = 'awx.external_auth.middleware.ExternalLoginMiddleware'
+OAUTH2_REST_CLASS = 'ansible_base.oauth2_provider.authentication.LoggedOAuth2Authentication'
 DAB_REST_CLASSES = (
     'ansible_base.authentication.session.SessionAuthentication',
     'ansible_base.authentication.bearer_authentication.BearerAuthentication',
@@ -41,6 +42,10 @@ def apply_external_auth_settings(dynaconf):
     # dispatcher (API authenticators, OAuth2) are not used, so the API behaves exactly as before for existing installs.
     rest = dict(dynaconf.get('REST_FRAMEWORK'))
     rest['DEFAULT_AUTHENTICATION_CLASSES'] = tuple(c for c in rest.get('DEFAULT_AUTHENTICATION_CLASSES', ()) if c not in DAB_REST_CLASSES)
+    # API tokens (ansible_base.oauth2_provider) are still needed: the library only registers its OAuth2 class itself when the authentication
+    # app is NOT installed, so add it here, the same as without external login. It only handles `Authorization: Bearer <local token>`.
+    if 'ansible_base.oauth2_provider' in dynaconf.get('INSTALLED_APPS', []):
+        rest['DEFAULT_AUTHENTICATION_CLASSES'] = (OAUTH2_REST_CLASS,) + tuple(rest['DEFAULT_AUTHENTICATION_CLASSES'])
     # Normal users may not filter or order lists through the login data of other users (see filters.py).
     backends = [b for b in rest.get('DEFAULT_FILTER_BACKENDS', ()) if b != RESTRICT_FILTER_BACKEND]
     rest['DEFAULT_FILTER_BACKENDS'] = [RESTRICT_FILTER_BACKEND, *backends]
