@@ -21,6 +21,7 @@ def sha(token):
 def create_archive():
     """The archive table as main migration 0204 writes it"""
     with connection.cursor() as cursor:
+        cursor.execute(f'DROP TABLE IF EXISTS {ARCHIVE}')
         cursor.execute(
             f'CREATE TABLE {ARCHIVE} (id integer PRIMARY KEY, user_id integer, application_id integer, scope text, expires timestamp, created timestamp, '
             'modified timestamp, description text, last_used timestamp, token_sha256 varchar(255))'
@@ -115,21 +116,28 @@ class TestImportApiTokens:
             cursor.execute(f'SELECT count(*) FROM {ARCHIVE}')
             assert cursor.fetchone()[0] == 7
 
-    @pytest.mark.parametrize(
-        'scope,imported',
-        [('write', 'write'), ('read', 'read'), ('read write', 'read write'), ('write write', 'write'), ('', 'read'), ('admin', 'read'), ('openid', 'read')],
-    )
-    def test_scopes(self, migrator, scope, imported):
+    def test_scopes(self, migrator):
         old = migrator.apply_initial_migration(BEFORE)
         User = old.apps.get_model('auth', 'User')
         alice = User.objects.create(username='alice')
         create_archive()
-        archive_row(1, 'tok', alice.pk, scope=scope)
+        cases = [
+            ('write', 'write'),
+            ('read', 'read'),
+            ('read write', 'read write'),
+            ('write write', 'write'),
+            ('', 'read'),
+            ('admin', 'read'),
+            ('openid', 'read'),
+        ]
+        for pk, (scope, _imported) in enumerate(cases, start=1):
+            archive_row(pk, f'tok-{pk}', alice.pk, scope=scope)
         migrator.apply_tested_migration(LATEST)
 
         from ansible_base.oauth2_provider.models import OAuth2AccessToken
 
-        assert OAuth2AccessToken.objects.get().scope == imported
+        for pk, (scope, imported) in enumerate(cases, start=1):
+            assert OAuth2AccessToken.objects.get(token=sha(f'tok-{pk}')).scope == imported, scope
 
     def test_can_run_again(self, migrator):
         old = migrator.apply_initial_migration(BEFORE)
