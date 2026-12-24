@@ -4,6 +4,8 @@ The factory overwrites SOCIAL_AUTH_PIPELINE and adds its own middleware and REST
 `ansible_base.authentication` is installed, so overrides in defaults.py would be lost.
 """
 
+RESTRICT_FILTER_BACKEND = 'awx.external_auth.filters.RestrictLoginDataFilterBackend'
+
 PIPELINE = (
     'social_core.pipeline.social_auth.social_details',
     'social_core.pipeline.social_auth.social_uid',
@@ -39,6 +41,9 @@ def apply_external_auth_settings(dynaconf):
     # dispatcher (API authenticators, OAuth2) are not used, so the API behaves exactly as before for existing installs.
     rest = dict(dynaconf.get('REST_FRAMEWORK'))
     rest['DEFAULT_AUTHENTICATION_CLASSES'] = tuple(c for c in rest.get('DEFAULT_AUTHENTICATION_CLASSES', ()) if c not in DAB_REST_CLASSES)
+    # Normal users may not filter or order lists through the login data of other users (see filters.py).
+    backends = [b for b in rest.get('DEFAULT_FILTER_BACKENDS', ()) if b != RESTRICT_FILTER_BACKEND]
+    rest['DEFAULT_FILTER_BACKENDS'] = [RESTRICT_FILTER_BACKEND, *backends]
     dynaconf.set('REST_FRAMEWORK', rest)
 
     # The session lasts SESSION_COOKIE_AGE like a password login, not as long as the access token of the provider.
