@@ -32,8 +32,7 @@ def reload_credentials_with_flag(django_db_setup, django_db_blocker):
 
             # Reload credentials with the specified flag state
             with override_settings(FEATURE_OIDC_WORKLOAD_IDENTITY_ENABLED=flag_enabled):
-                with mock.patch('awx.main.models.credential.detect_server_product_name', return_value='NOT_AWX'):
-                    load_credentials()
+                load_credentials()
 
             # Sync to database
             CredentialType.setup_tower_managed_defaults(lock=False)
@@ -95,9 +94,8 @@ def test_oidc_types_in_registry_when_flag_enabled(isolated_registry):
         supported_names=['hashivault-kv-oidc', 'hashivault-ssh-oidc'],
     )
     with override_settings(FEATURE_OIDC_WORKLOAD_IDENTITY_ENABLED=True):
-        with mock.patch('awx.main.models.credential.detect_server_product_name', return_value='NOT_AWX'):
-            with mock.patch('awx.main.models.credential.entry_points', side_effect=mock_eps):
-                load_credentials()
+        with mock.patch('awx.main.models.credential.entry_points', side_effect=mock_eps):
+            load_credentials()
 
     for ns in OIDC_CREDENTIAL_TYPE_NAMESPACES:
         assert ns in ManagedCredentialType.registry, f"{ns} should be in registry when flag is enabled"
@@ -112,9 +110,8 @@ def test_oidc_types_not_in_registry_when_flag_disabled(isolated_registry):
         supported_names=['hashivault-kv-oidc', 'hashivault-ssh-oidc'],
     )
     with override_settings(FEATURE_OIDC_WORKLOAD_IDENTITY_ENABLED=False):
-        with mock.patch('awx.main.models.credential.detect_server_product_name', return_value='NOT_AWX'):
-            with mock.patch('awx.main.models.credential.entry_points', side_effect=mock_eps):
-                load_credentials()
+        with mock.patch('awx.main.models.credential.entry_points', side_effect=mock_eps):
+            load_credentials()
 
     for ns in OIDC_CREDENTIAL_TYPE_NAMESPACES:
         assert ns not in ManagedCredentialType.registry, f"{ns} should not be in registry when flag is disabled"
