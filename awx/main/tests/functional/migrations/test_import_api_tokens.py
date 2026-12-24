@@ -3,6 +3,7 @@ from datetime import timedelta
 
 import pytest
 from django.db import connection, transaction
+from django.db.migrations.recorder import MigrationRecorder
 from django.utils.timezone import now
 
 from ansible_base.lib.utils.hashing import hash_string
@@ -198,11 +199,31 @@ class TestFromAwx24:
             cursor.execute('ALTER TABLE main_oauth2accesstoken ADD COLUMN application_id integer')
             cursor.execute('UPDATE main_oauth2accesstoken SET application_id = %s WHERE id = %s', [app.pk, app_token.pk])
 
+        # The history of AWX 24.6.1: oauth2_provider migrated (with the swapped models of main), dab_oauth2_provider unknown, and the
+        # three tables of that app. Without the repair that `migrate` makes first, the next call stops with InconsistentMigrationHistory.
+        recorder = MigrationRecorder(connection)
+        recorder.Migration.objects.filter(app__in=('oauth2_provider', 'dab_oauth2_provider')).delete()
+        for name in ('0001_initial', '0002_auto_20190406_1805', '0003_auto_20201211_1314', '0004_auto_20200902_2022', '0005_auto_20211222_2352'):
+            recorder.record_applied('oauth2_provider', name)
+        with connection.cursor() as cursor:
+            for table in ('oauth2_provider_grant', 'oauth2_provider_refreshtoken', 'oauth2_provider_idtoken'):
+                cursor.execute(f'DROP TABLE IF EXISTS {table}')
+                cursor.execute(f'CREATE TABLE {table} (id integer PRIMARY KEY)')
+
         migrator.apply_tested_migration(LATEST)
         # the API needs the tables of all apps (resource registry, ...): finish the remaining migrations like an upgrade does
         from django.core.management import call_command
 
         call_command('migrate', verbosity=0, interactive=False)
+
+        first = {
+            app: recorder.Migration.objects.filter(app=app, name='0001_initial').order_by('id').values_list('id', flat=True).first()
+            for app in ('oauth2_provider', 'dab_oauth2_provider')
+        }
+        assert first['dab_oauth2_provider'] < first['oauth2_provider'], first  # applied again, in the right order
+        assert recorder.Migration.objects.filter(app='oauth2_provider').count() >= 5
+        for table in ('oauth2_provider_refreshtoken', 'oauth2_provider_idtoken'):
+            assert table not in connection.introspection.table_names()
 
         assert api(token='awx-24-personal-write').get('/api/v2/me/').data['results'][0]['username'] == 'alice'
         assert api(token='awx-24-personal-write').post('/api/v2/tokens/', {'description': 'new'}).status_code == 201
@@ -213,3 +234,63 @@ class TestFromAwx24:
         # the archive tables stay for the record
         tables = connection.introspection.table_names()
         assert 'legacy_auth_oauth2accesstoken' in tables and 'legacy_auth_oauth2application' in tables
+
+
+OLD_OAUTH_HISTORY = ('0001_initial', '0002_auto_20190406_1805', '0003_auto_20201211_1314', '0004_auto_20200902_2022', '0005_auto_20211222_2352')
+
+
+def awx24_oauth_history():
+    """The history of a database from AWX 24.6.1: oauth2_provider migrated, dab_oauth2_provider unknown, three own tables."""
+    recorder = MigrationRecorder(connection)
+    recorder.Migration.objects.filter(app__in=('oauth2_provider', 'dab_oauth2_provider')).delete()
+    for name in OLD_OAUTH_HISTORY:
+        recorder.record_applied('oauth2_provider', name)
+    with connection.cursor() as cursor:
+        for table in ('oauth2_provider_grant', 'oauth2_provider_refreshtoken', 'oauth2_provider_idtoken'):
+            cursor.execute(f'DROP TABLE IF EXISTS {table}')
+            cursor.execute(f'CREATE TABLE {table} (id integer PRIMARY KEY)')
+    return recorder
+
+
+@pytest.mark.django_db
+class TestMigrateWithTheHistoryOfAwx:
+    def test_plain_django_migrate_refuses_this_history(self, migrator):
+        from django.core.management import call_command
+        from django.core.management.commands.migrate import Command
+        from django.db.migrations.exceptions import InconsistentMigrationHistory
+
+        awx24_oauth_history()
+        with pytest.raises(InconsistentMigrationHistory):
+            call_command(Command(), interactive=False, verbosity=0)
+
+    def test_check_and_plan_report_pending_without_writing(self, migrator):
+        from io import StringIO
+
+        from django.core.management import call_command
+
+        recorder = awx24_oauth_history()
+        with pytest.raises(SystemExit) as stop:
+            call_command('migrate', '--check', stdout=StringIO(), stderr=StringIO())
+        assert stop.value.code == 1
+        out = StringIO()
+        call_command('migrate', '--plan', stdout=out)
+        assert 'dab_oauth2_provider.0001_initial' in out.getvalue()
+        assert recorder.Migration.objects.filter(app='oauth2_provider').count() == len(OLD_OAUTH_HISTORY)
+        assert 'oauth2_provider_refreshtoken' in connection.introspection.table_names()
+
+    def test_migrate_repairs_and_finishes_and_a_second_run_does_nothing(self, migrator):
+        from io import StringIO
+
+        from django.core.management import call_command
+
+        recorder = awx24_oauth_history()
+        out = StringIO()
+        call_command('migrate', interactive=False, verbosity=0, stdout=out)
+        assert 'Migration history repair' in out.getvalue()
+        dab = recorder.Migration.objects.filter(app='dab_oauth2_provider', name='0001_initial').values_list('id', flat=True).get()
+        old = recorder.Migration.objects.filter(app='oauth2_provider', name='0001_initial').values_list('id', flat=True).get()
+        assert dab < old
+        again = StringIO()
+        call_command('migrate', interactive=False, stdout=again)
+        assert 'No migrations to apply' in again.getvalue() and 'repair' not in again.getvalue()
+        call_command('migrate', '--check', stdout=StringIO(), stderr=StringIO())  # nothing pending: exit code 0
