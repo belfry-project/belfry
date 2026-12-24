@@ -10,6 +10,13 @@ env:
   EXTRA_SOURCES_ANSIBLE_OPTS: ${{ inputs.ee_image && format('-e ee_image={0}', inputs.ee_image) || '' }}
 on:
   pull_request:
+    # Documentation-only changes run the docs workflow (docs.yml) and need no
+    # tests or image builds. No branch protection or ruleset requires these
+    # checks today; with required checks, use a path-filter job instead,
+    # because a workflow skipped by paths-ignore leaves a required check pending.
+    paths-ignore:
+      - 'docs/**'
+      - '*.md'
   push:
     branches:
       - main  # needed to publish code coverage post-merge
@@ -19,6 +26,11 @@ on:
         description: 'Execution environment image to test with (default: ghcr.io/belfry-project/belfry-ee:main)'
         required: false
         default: ''
+# Cancel superseded runs of the same pull request. Runs for pushes to main and
+# manual runs get a unique group and are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   common-tests:
     name: ${{ matrix.tests.name }}
@@ -34,8 +46,14 @@ jobs:
           - name: api-test
             command: /start_tests.sh test_coverage
             coverage-upload-name: ""
+          # The migration tests are slow (each one migrates a database), so they
+          # run in two jobs. The first runs one test class, the second runs all
+          # other migration tests, so a new test class is always run.
+          - name: api-migrations-system-auditor
+            command: /start_tests.sh test_migrations TEST_DIRS=awx/main/tests/functional/test_migrations.py::TestSystemAuditorDefinitionMigration
+            coverage-upload-name: ""
           - name: api-migrations
-            command: /start_tests.sh test_migrations
+            command: /start_tests.sh test_migrations PYTEST_ADDOPTS=--deselect=awx/main/tests/functional/test_migrations.py::TestSystemAuditorDefinitionMigration
             coverage-upload-name: ""
           - name: api-lint
             command: /var/lib/awx/venv/awx/bin/tox -e linters
@@ -369,8 +387,8 @@ jobs:
         target-regex:
           - name: a-h
             regex: ^[a-h]
-          - name: i-p
-            regex: ^[i-p]
+          - name: i-q
+            regex: ^[i-q]
           - name: r-z0-9
             regex: ^[r-z0-9]
     steps:
