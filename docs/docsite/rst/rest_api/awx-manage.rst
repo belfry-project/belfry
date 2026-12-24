@@ -6,7 +6,7 @@ The *awx-manage* Utility
 .. index:: 
    single: awx-manage
 
-The ``awx-manage`` utility is used to access detailed internal information of AWX. Commands for ``awx-manage`` should run as the ``awx`` user only.
+The ``awx-manage`` utility is used to access detailed internal information of Belfry. In a Kubernetes deployment, run it in the task container of a ``-task`` pod, for example ``kubectl exec -it deploy/<name>-task -c <name>-task -- awx-manage <command>``. Commands for ``awx-manage`` should run as the ``awx`` user only.
 
 .. warning:: 
          Running awx-manage commands via playbook is not recommended or supported.
@@ -17,7 +17,7 @@ Inventory Import
 .. index:: 
    single: awx-manage; inventory import
 
-``awx-manage`` is a mechanism by which an AWX administrator can import inventory directly into AWX, for those who cannot use Custom Inventory Scripts.
+``awx-manage`` is a mechanism by which an AWX administrator can import inventory directly into AWX, for those who cannot use inventory sources.
 
 To use ``awx-manage`` properly, you must first create an inventory in AWX to use as the destination for the import.
 
@@ -31,7 +31,7 @@ When running this command, specify either an ``--inventory-id`` or ``--inventory
 
     awx-manage inventory_import --source=/ansible/inventory/ --inventory-id=1 
 
-By default, inventory data already stored in AWX blends with data from the external source. To use only the external data, specify ``--overwrite``. To specify that any existing hosts get variable data exclusively from the ``--source``, specify ``--overwrite_vars``. The default behavior adds any new variables from the external source, overwriting keys that already exist, but preserves any variables that were not sourced from the external data source.
+By default, inventory data already stored in AWX blends with data from the external source. To use only the external data, specify ``--overwrite``. To specify that any existing hosts get variable data exclusively from the ``--source``, specify ``--overwrite-vars``. The default behavior adds any new variables from the external source, overwriting keys that already exist, but preserves any variables that were not sourced from the external data source.
 
 ::
 
@@ -40,7 +40,7 @@ By default, inventory data already stored in AWX blends with data from the exter
 
 .. note::
 
-    Edits and additions to Inventory host variables persist beyond an inventory sync as long as ``--overwrite_vars`` is **not** set. 
+    Edits and additions to Inventory host variables persist beyond an inventory sync as long as ``--overwrite-vars`` is **not** set. 
 
 
 Cleanup of old data
@@ -65,14 +65,14 @@ Cluster management
    single: awx-manage; cluster management
 
 .. note::
-    Do not run other ``awx-manage`` commands unless instructed by Red Hat Ansible personnel.
+    Some ``awx-manage`` commands change the state of a whole cluster. If you are not sure what a command does, ask in a `Belfry issue <https://github.com/belfry-project/belfry/issues>`_ before running it.
 
 
 Indirect node counting
 ~~~~~~~~~~~~~~~~~~~~~~
 
-Red Hat Support can temporarily disable indirect node counting when diagnosing
-Controller performance issues. Indirect node counting is enabled by default.
+An administrator can temporarily disable indirect node counting when diagnosing
+performance issues. Indirect node counting is enabled by default.
 
 ::
 
@@ -100,7 +100,7 @@ Session management
 ``expire_sessions``
 ^^^^^^^^^^^^^^^^^^^^^^^^
 
-Use this command to terminate all sessions or all sessions for a specific user. Consider using this command when a user changes role in an organization, is removed from assorted groups in AD, or the administrator wants to ensure the user can no longer execute jobs due to membership in these groups.
+Use this command to terminate all sessions or all sessions for a specific user. Consider using this command when a user changes role in an organization, is removed from a team or organization, or the administrator wants to ensure the user can no longer execute jobs due to membership in these groups.
 
 ::
 
@@ -120,30 +120,28 @@ This command terminates all sessions by default. The users associated with those
 
 Use this command to delete all sessions that have expired. Refer to `Django's documentation on clearsessions`_ for more detail.
 
-	.. _`Django's documentation on clearsessions`: https://docs.djangoproject.com/en/2.1/topics/http/sessions/#clearing-the-session-store
-
+	.. _`Django's documentation on clearsessions`: https://docs.djangoproject.com/en/stable/topics/http/sessions/#clearing-the-session-store
 
 
 Analytics gathering
 ~~~~~~~~~~~~~~~~~~~~~
 
-.. index:: 
+.. index::
    single: awx-manage; data collection
    single: awx-manage; analytics gathering
 
-
-Use this command to gather analytics on-demand outside of the predefined window (default is 4 hours):
-
-::
-
-	$ awx-manage gather_analytics --ship
-
-
-For customers with disconnected environments who want to collect usage information about unique hosts automated across a time period, use this command: 
+Analytics are off by default (``INSIGHTS_TRACKING_STATE`` is ``False``). Nothing is sent anywhere unless an administrator turns it on and configures the credentials. To see what would be collected without sending it, gather it locally:
 
 ::
 
-  awx-manage host_metric --since YYYY-MM-DD --until YYYY-MM-DD --json
+    $ awx-manage gather_analytics --dry-run
 
+``--dry-run`` works while analytics are disabled, and ``--since`` and ``--until`` (ISO dates) limit the period. ``--ship`` does the same and then sends the result to the analytics service that Belfry inherited from AWX (a Red Hat service); it does nothing while analytics are disabled and cannot be combined with ``--dry-run``.
 
-The parameters ``--since`` and ``--until`` specify date ranges and are optional, but one of them has to be present. The ``--json`` flag specifies the output format and is optional.
+To count the unique hosts automated over a period, for example in a disconnected environment, use:
+
+::
+
+    awx-manage host_metric [--since YYYY-MM-DD] [--json | --csv] [--tarball] [--rows_per_file N]
+
+All options are optional. ``--json`` and ``--csv`` select the output format (and optionally the table, ``host_metric`` or ``host_metric_summary_monthly``), ``--tarball`` packages CSV files into a tar archive, and ``--rows_per_file`` splits the output into chunks.

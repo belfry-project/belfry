@@ -1,9 +1,9 @@
-# Migrating Data Between AWX Installations
+# Migrating Data Between Installations
 
 ## Introduction
 
-Early versions of AWX did not support seamless upgrades between major versions and required the use of a backup and restore tool to perform upgrades.
+Belfry runs on Kubernetes and is installed and upgraded with `belfry-operator` or the Helm chart. To migrate an existing AWX installation to Belfry, or to upgrade Belfry, follow the guides on the website:
 
-As of version 18.0, `awx-operator` is the preferred install/upgrade method. Users who wish to upgrade modern AWX installations should follow the instructions at:
-
-https://github.com/ansible/awx-operator/blob/devel/docs/upgrade/upgrading.md
+- [Migrating from AWX](https://belfry-project.github.io/docs/migrate/)
+- [Upgrading Belfry](https://belfry-project.github.io/docs/upgrade/)
+- [Backup and restore](https://belfry-project.github.io/docs/backup-restore/)

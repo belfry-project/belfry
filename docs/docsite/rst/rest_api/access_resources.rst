@@ -33,7 +33,6 @@ There are two named-URL-related configuration settings available under ``/api/v2
         "labels": "<name>++<organization.name>",
         "workflow_job_templates": "<name>++<organization.name>",
         "workflow_job_template_nodes": "<identifier>++<workflow_job_template.name>++<organization.name>",
-        "applications": "<name>++<organization.name>",
         "users": "<username>",
         "instances": "<hostname>"
 	}
@@ -52,7 +51,7 @@ An important aspect of generating a unique identifier for named URL has to do wi
 
 Although ``NAMED_URL_FORMATS`` cannot be manually modified, modifications do occur automatically and expanded over time, reflecting underlying resource modification and expansion. Consult the ``NAMED_URL_FORMATS`` on the same cluster where you want to use the named URL feature.
 
-``NAMED_URL_GRAPH_NODES`` is another read-only list of key-value pairs that exposes the internal graph data structure used to manage named URLs. This is not intended to be human-readable but should be used for programmatically generating named URLs. An example script for generating named URL given the primary key of arbitrary resource objects that can have a named URL, using info provided by ``NAMED_URL_GRAPH_NODES``, can be found in GitHub at https://github.com/ansible/awx/blob/devel/tools/scripts/pk_to_named_url.py.
+``NAMED_URL_GRAPH_NODES`` is another read-only list of key-value pairs that exposes the internal graph data structure used to manage named URLs. This is not intended to be human-readable but should be used for programmatically generating named URLs. An example script for generating named URL given the primary key of arbitrary resource objects that can have a named URL, using info provided by ``NAMED_URL_GRAPH_NODES``, can be found in GitHub at https://github.com/belfry-project/belfry/blob/main/tools/scripts/pk_to_named_url.py.
 
 Identifier Format Protocol
 ===============================

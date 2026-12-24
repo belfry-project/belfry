@@ -1,33 +1,28 @@
 Table of Contents
 =================
 
-   * [Installing AWX](#installing-awx)
-      * [The AWX Operator](#the-awx-operator)
-   * [Installing the AWX CLI](#installing-the-awx-cli)
+   * [Installing Belfry](#installing-belfry)
+      * [The Belfry operator and the Helm chart](#the-belfry-operator-and-the-helm-chart)
+   * [Installing the Belfry CLI](#installing-the-belfry-cli)
       * [Building the CLI Documentation](#building-the-cli-documentation)
 
 
-# Installing AWX
+# Installing Belfry
 
-:warning: NOTE |
---- |
-If you're installing an older release of AWX (prior to 18.0), these instructions have changed.  Take a look at your version specific instructions, e.g., for AWX 17.0.1, see: [https://github.com/ansible/awx/blob/17.0.1/INSTALL.md](https://github.com/ansible/awx/blob/17.0.1/INSTALL.md)
-If you're attempting to migrate an older Docker-based AWX installation, see: [Migrating Data from Local Docker](https://github.com/ansible/awx/blob/devel/tools/docker-compose/docs/data_migration.md) |
+## The Belfry operator and the Helm chart
 
-## The AWX Operator
+Belfry runs on Kubernetes. Install it with [belfry-operator](https://github.com/belfry-project/belfry-operator) or the [Helm chart](https://github.com/belfry-project/helm-charts), and see the [Belfry guides](https://belfry-project.github.io/docs/) for installing, upgrading and migrating from AWX.
 
-Starting in version 18.0, the [AWX Operator](https://github.com/ansible/awx-operator) is the preferred way to install AWX. Please refer to the [AWX Operator](https://github.com/ansible/awx-operator) documentation.
+The docker compose environment in [tools/docker-compose](./tools/docker-compose/README.md) is only for development and testing, and has no published release.
 
-AWX can also alternatively be installed and [run in Docker](./tools/docker-compose/README.md), but this install path is only recommended for development/test-oriented deployments, and has no official published release.
+# Installing the Belfry CLI
 
-# Installing the AWX CLI
-
-`awx` is the official command-line client for AWX.  It:
+`awx` is the command-line client for Belfry.  It:
 
 * Uses naming and structure consistent with the AWX HTTP API
 * Provides consistent output formats with optional machine-parsable formats
 * To the extent possible, auto-detects API versions, available endpoints, and
-  feature support across multiple versions of AWX.
+  feature support across multiple versions of Belfry.
 
 Potential uses include:
 
@@ -35,16 +30,18 @@ Potential uses include:
 * Checking on the status and output of job runs
 * Managing objects like organizations, users, teams, etc...
 
-The preferred way to install the AWX CLI is through pip directly from PyPI:
+Do not use `pip3 install awxkit`: the package on PyPI is the original AWX project's CLI and lacks the Belfry commands. Install the wheel attached to the [GitHub release](https://github.com/belfry-project/belfry/releases) of your Belfry version (replace `1.3.1` by your version):
 
-    pip3 install awxkit
+    pip3 install https://github.com/belfry-project/belfry/releases/download/1.3.1/awxkit-1.3.1-py3-none-any.whl
     awx --help
+
+From a checkout of this repository, `pip3 install ./awxkit` works too.
 
 ## Building the CLI Documentation
 
-To build the docs, spin up a real AWX server, `pip3 install sphinx sphinxcontrib-autoprogram`, and run:
+To build the docs, spin up a real Belfry server, `pip3 install sphinx sphinxcontrib-autoprogram`, and run:
 
     ~ cd awxkit/awxkit/cli/docs
-    ~ TOWER_HOST=https://awx.example.org TOWER_USERNAME=example TOWER_PASSWORD=secret make clean html
+    ~ TOWER_HOST=https://belfry.example.org TOWER_USERNAME=example TOWER_PASSWORD=secret make clean html
     ~ cd build/html/ && python -m http.server
     Serving HTTP on 0.0.0.0 port 8000 (http://0.0.0.0:8000/) ..

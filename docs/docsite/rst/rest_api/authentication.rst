@@ -5,13 +5,14 @@ Authentication Methods Using the API
 .. index::
    pair: session; authentication
    pair: basic; authentication
+   pair: JWT; authentication
 
-This chapter describes basic and session authentication methods, the best use case for each, and examples:
+This chapter describes the basic, session and JWT authentication methods, the best use case for each, and examples:
 
 .. contents::
     :local:
 
-AWX is designed for organizations to centralize and control their automation with a visual dashboard for out-of-the box control while providing a REST API to integrate with your other tooling on a deeper level. AWX supports a number of authentication methods to make it easy to embed AWX into existing tools and processes to help ensure the right people can access AWX resources.
+AWX is designed for organizations to centralize and control their automation with a visual dashboard for out-of-the box control while providing a REST API to integrate with your other tooling on a deeper level. Belfry accepts three kinds of credentials on the API: a session cookie, HTTP basic authentication, and a JWT (JSON Web Token) forwarded by a trusted gateway. These are the classes configured in ``REST_FRAMEWORK['DEFAULT_AUTHENTICATION_CLASSES']``. Belfry has no API tokens (personal access tokens or OAuth2 applications) at the moment, so scripts authenticate with basic authentication. The login methods that were removed compared with AWX (LDAP, SAML, OIDC, social, RADIUS and TACACS+) are listed in `Belfry vs AWX <https://belfry-project.github.io/>`_.
 
 .. _api_session_auth:
 
@@ -72,7 +73,7 @@ A typical response might look like:
 	Strict-Transport-Security: max-age=15768000
 
 
-When a user is successfully authenticated with this method, the server will respond with a header called ``X-API-Session-Cookie-Name``, indicating the configured name of the session cookie. The default value is ``awx_session_id`` which you can see later in the ``Set-Cookie`` headers.
+When a user is successfully authenticated with this method, the server will respond with a header called ``X-API-Session-Cookie-Name``, indicating the configured name of the session cookie. The default value is ``awx_sessionid`` which you can see later in the ``Set-Cookie`` headers.
 
 .. note::
 
@@ -115,3 +116,11 @@ Example with curl:
 
 For more information about the Basic HTTP Authentication scheme, see `RFC 7617 <https://datatracker.ietf.org/doc/html/rfc7617>`_.
 
+
+
+.. _api_jwt_auth:
+
+JWT Authentication
+==================
+
+Belfry also accepts a JWT in the ``X-DAB-JW-TOKEN`` header, handled by the ``ansible_base.jwt_consumer`` authentication class of django-ansible-base. This is meant for a gateway or other trusted service in front of Belfry that signs the token; Belfry does not issue JWTs and the API has no endpoint to request one. For scripts, use basic authentication.

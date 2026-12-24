@@ -5,7 +5,7 @@ Verifying CLI Configuration
 ---------------------------
 
 To confirm that you've properly configured ``awx`` to point at the correct
-AWX/|RHAT| host, and that your authentication credentials are correct, run:
+Belfry host, and that your authentication credentials are correct, run:
 
 .. code:: bash
 
@@ -61,8 +61,6 @@ Importing an SSH Key
 
 Import/Export
 -------------
-
-Intended to be similar to `tower-cli send` and `tower-cli receive`.
 
 Exporting everything:
 

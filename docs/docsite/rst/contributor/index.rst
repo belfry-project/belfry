@@ -1,16 +1,16 @@
 .. _contributor_guide:
 
-=======================
-AWX Contributor's Guide
-=======================
+==========================
+Belfry Contributor's Guide
+==========================
 
-Want to get involved with the AWX community?
+Want to get involved with Belfry?
 Great!
-There are so many ways you can contribute to AWX.
+There are many ways you can contribute to Belfry.
 
 **Join us online**
 
-Need help or want to discuss AWX including the documentation? See the :ref:`Communication guide<communication>` to learn how to join the conversation!
+Need help or want to discuss Belfry including the documentation? See the :ref:`Communication guide<communication>` to learn how to join the conversation!
 
 .. toctree::
    :maxdepth: 2

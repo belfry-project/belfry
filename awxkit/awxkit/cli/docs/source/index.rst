@@ -6,12 +6,12 @@
 AWX Command Line Interface
 ==========================
 
-|prog| is the official command-line client for AWX and |RHAT|.  It:
+|prog| is the command-line client for Belfry. The command is still called ``awx``.  It:
 
 * Uses naming and structure consistent with the AWX HTTP API
 * Provides consistent output formats with optional machine-parsable formats
 * To the extent possible, auto-detects API versions, available endpoints, and
-  feature support across multiple versions of AWX and |RHAT|.
+  feature support across multiple versions of Belfry.
 
 Potential uses include:
 

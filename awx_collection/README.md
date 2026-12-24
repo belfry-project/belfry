@@ -14,8 +14,8 @@
 
 This Ansible collection allows for easy interaction with an AWX server via Ansible playbooks.
 
-This source for this collection lives in the `awx_collection` folder inside of the
-AWX GitHub repository.
+The source for this collection lives in the `awx_collection` folder of the
+[Belfry repository](https://github.com/belfry-project/belfry).
 The previous home for this collection was inside the folder [lib/ansible/modules/web_infrastructure/ansible_tower](https://github.com/ansible/ansible/tree/stable-2.9/lib/ansible/modules/web_infrastructure/ansible_tower) in the Ansible repo,
 as well as other places for the inventory plugin, module utils, and
 doc fragment.
@@ -23,16 +23,17 @@ doc fragment.
 ## Building and Installing
 
 This collection templates the `galaxy.yml` file it uses.
-Run `make build_collection` from the root folder of the AWX source tree.
-This will create the `tar.gz` file inside the `awx_collection` folder
-with the current AWX version, for example: `awx_collection/awx-awx-9.2.0.tar.gz`.
+Run `make build_collection` from the root folder of the Belfry source tree.
+This creates the `tar.gz` file in the `awx_collection_build` folder at the root of the repository,
+for example `awx_collection_build/awx-awx-0.0.1-devel.tar.gz`. Releases of Belfry have the tarball attached
+(`awx-awx-<version>.tar.gz`); Belfry does not publish the collection to Ansible Galaxy.
 
 Installing the `tar.gz` involves no special instructions.
 
 ## Running
 
 Non-deprecated modules in this collection have no Python requirements, but
-may require the AWX CLI
+may require the Belfry CLI (`awxkit`; the package of that name on PyPI is the original AWX project's)
 in the future. The `DOCUMENTATION` for each module will report this.
 
 You can specify authentication by host, username, and password.
@@ -55,6 +56,12 @@ username = foo
 password = bar
 ```
 
+## Modules added by Belfry
+
+ - `awx.awx.playbook_launch` runs a playbook of a project directly, without a job template.
+ - `awx.awx.job_create_template` saves a job that ran a playbook directly as a job template.
+ - `awx.awx.host_overview` reads a host with its groups, facts and recent jobs in one call.
+
 ## Release and Upgrade Notes
 
 Notable releases of the `awx.awx` collection:
@@ -64,7 +71,7 @@ Notable releases of the `awx.awx` collection:
  - 19.2.1 large renaming purged "tower" names (like options and module names), adding redirects for old names
  - 21.11.0 "tower" modules deprecated and symlinks removed.
  - 25.0.0 "token" and "application" modules have been removed as oauth is no longer supported, use basic auth instead
- - X.X.X added support of named URLs to all modules. Anywhere that previously accepted name or id can also support named URLs
+ - Named URLs are supported by all modules (the release that added this is not recorded here). Anywhere that previously accepted name or id can also support named URLs
  - 0.0.1-devel is the version you should see if installing from source, which is intended for development and expected to be unstable.
 
 The following notes are changes that may require changes to playbooks:
@@ -120,9 +127,9 @@ py.test awx_collection/test/awx/
 
 ## Running Integration Tests
 
-The integration tests require a virtualenv with `ansible >= 2.9` and `awxkit`.
+The integration tests require a virtualenv with `ansible-core >= 2.15` (the `requires_ansible` of the collection) and `awxkit`.
 The collection must first be installed, which can be done using `make install_collection`.
-You also need a configuration file, as described in the [Running](https://github.com/ansible/awx/blob/devel/awx_collection/README.md#running) section.
+You also need a configuration file, as described in the [Running](https://github.com/belfry-project/belfry/blob/main/awx_collection/README.md#running) section.
 
 How to run the tests:
 

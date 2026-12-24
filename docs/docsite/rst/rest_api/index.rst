@@ -1,18 +1,18 @@
 .. _api_start:
 
-=================
-AWX API Reference
-=================
+=====================
+Belfry API Reference
+=====================
 
-Developer reference for the AWX API.
+Developer reference for the Belfry REST API. The API is still served under ``/api/v2/``, as in AWX.
 
-This guide applies to the latest version of AWX only.
+This guide applies to the latest version of Belfry only.
 The content in this guide is updated frequently and might contain functionality that is not available in previous versions.
 Likewise content in this guide can be removed or replaced if it applies to functionality that is no longer available in the latest version.
 
 **Join us online**
 
-Need help or want to discuss AWX including the documentation? See the :ref:`Communication guide<communication>` to learn how to join the conversation!
+Need help or want to discuss Belfry including the documentation? See the :ref:`Communication guide<communication>` to learn how to join the conversation!
 
 .. toctree::
    :maxdepth: 2

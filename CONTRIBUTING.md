@@ -17,13 +17,13 @@ The web UI is developed in [belfry-ui](https://github.com/belfry-project/belfry-
 
 ### API documentation
 
-To build the OpenAPI (Swagger) specification, run:
+To build the OpenAPI specification, run:
 
 ```bash
-(container)/awx_devel$ make swagger
+(container)/awx_devel$ make genschema
 ```
 
-This writes `swagger.json` with the API specification.
+This writes `schema.json` with the API specification.
 
 ### Checks
 

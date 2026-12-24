@@ -1,6 +1,8 @@
 Background Tasks in AWX
 =======================
 
+> Belfry has no user guide or administrator guide of its own yet for the topics below. The links to the _Automating with AWX_ and _Administering AWX Deployments_ guides point to the documentation of the original AWX project; they describe AWX, and Belfry differs in places (for example, there are no API tokens and fewer login methods). The administrator guide of Belfry is at https://belfry-project.github.io/docs/belfry/.
+
 In this document, we will go into a bit of detail about how and when AWX runs Python code _in the background_ (_i.e._, **outside** of the context of an HTTP request), such as:
 
 * Any time a Job is launched in AWX (a Job Template, an Ad Hoc Command, a Project
@@ -313,4 +315,4 @@ When a user creates a notification template in `/api/v2/notification_templates`,
 
 Notifications assigned at certain levels will inherit traits defined on parent objects in different ways.  For example, ad hoc commands will use notifications defined on the Organization that the inventory is associated with.
 
-For more details on notifications, visit the [Notifications chapter](hhttps://ansible.readthedocs.io/projects/awx/en/latest/userguide/notifications.html) of the _Automating with AWX_ guide.
+For more details on notifications, visit the [Notifications chapter](https://ansible.readthedocs.io/projects/awx/en/latest/userguide/notifications.html) of the _Automating with AWX_ guide.
