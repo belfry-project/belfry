@@ -114,7 +114,7 @@ def import_personal_tokens(apps, schema_editor):
 
 class Migration(migrations.Migration):
     dependencies = [
-        ('main', '0212_create_metrics_utility_functions'),
+        ('main', '0213_convert_system_auditor_definition'),
         ('dab_oauth2_provider', '0010_oauth2application_pkce_required'),
     ]
 

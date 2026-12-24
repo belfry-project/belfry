@@ -52,7 +52,7 @@ from django.contrib.auth.models import User
 
 
 def run_import():
-    module = importlib.import_module('awx.main.migrations.0213_import_api_tokens')
+    module = importlib.import_module('awx.main.migrations.0214_import_api_tokens')
     with connection.schema_editor(atomic=False) as editor:
         module.import_personal_tokens(real_apps, editor)
 
