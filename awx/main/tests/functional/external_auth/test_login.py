@@ -307,7 +307,7 @@ class TestTokenChecks:
         params = idp.last_authorization_request
         assert params['code_challenge_method'] == 'S256' and params['code_challenge']
         assert params['state'] and params['nonce']
-        assert params['redirect_uri'] == f'https://platformhost/api/social/complete/{authenticator.slug}/'
+        assert params['redirect_uri'] == f'https://belfry.example.org/api/social/complete/{authenticator.slug}/'
         assert idp.last_token_request['code_verifier']
         assert 'openid' in params['scope'].split()
 

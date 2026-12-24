@@ -20,6 +20,12 @@ def _no_migration_check(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _site_url(settings):  # noqa: F811
+    # a fresh install has the placeholder https://platformhost, with which no login method can be used (see test_site_url.py)
+    settings.TOWER_URL_BASE = 'https://belfry.example.org'
+
+
+@pytest.fixture(autouse=True)
 def _clear_authenticator_cache():
     get_authentication_backends.cache_clear()
     yield

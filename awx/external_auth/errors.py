@@ -86,6 +86,13 @@ class ProviderMisconfigured(ExternalLoginError):
     default_message = _('The identity provider answered with data that does not match the configured issuer.')
 
 
+class SiteUrlMisconfigured(ExternalLoginError):
+    code = 'site_url_misconfigured'
+    default_message = _(
+        'The address of Belfry is not set up for logins. An administrator has to set TOWER_URL_BASE (Settings, System) to the https address of Belfry.'
+    )
+
+
 class FederatedTokenUnavailable(ExternalLoginError):
     code = 'federated_token_unavailable'
     default_message = _('This login method uses a federated credential, but the service account token file of Belfry could not be read.')

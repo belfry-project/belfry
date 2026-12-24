@@ -1,5 +1,6 @@
 """Parts shared by all external login plugins (OIDC now, SAML later). Modules starting with `_` are not loaded as plugins."""
 
+import logging
 from urllib.parse import urljoin, urlsplit
 
 from django.conf import settings
@@ -11,6 +12,13 @@ from ansible_base.authentication.authenticator_plugins.base import AbstractAuthe
 from ansible_base.authentication.authenticator_plugins.utils import generate_authenticator_slug
 from ansible_base.authentication.social_auth import SocialAuthMixin
 from ansible_base.lib.serializers.fields import BooleanField, CharField, URLField
+
+from awx.external_auth import errors
+
+logger = logging.getLogger('awx.external_auth.plugins')
+
+# The value TOWER_URL_BASE has on a fresh install. Nobody can log in to that address.
+PLACEHOLDER_HOSTS = ('platformhost',)
 
 
 def allow_insecure_http():
@@ -33,6 +41,31 @@ def callback_url_for(slug):
     return urljoin(base, reverse('social:complete', kwargs={'backend': slug}).lstrip('/'))
 
 
+def url_base_problem():
+    """Why TOWER_URL_BASE can not be used to build the callback URL of a login method, or None when it can."""
+    base = str(getattr(settings, 'TOWER_URL_BASE', '') or '').strip()
+    if not base:
+        return _('TOWER_URL_BASE is empty.')
+    parts = urlsplit(base)
+    if not parts.hostname:
+        return _('TOWER_URL_BASE has no valid host name.')
+    if parts.hostname.lower() in PLACEHOLDER_HOSTS:
+        return _('TOWER_URL_BASE still has its placeholder value.')
+    if parts.scheme != 'https' and not (parts.scheme == 'http' and allow_insecure_http()):
+        return _('TOWER_URL_BASE must start with https://.')
+    return None
+
+
+def url_base_message():
+    problem = url_base_problem()
+    return (
+        _('%(problem)s Set TOWER_URL_BASE (Settings, System) to the https address people use to reach Belfry, or enter the Callback URL yourself.')
+        % {'problem': problem}
+        if problem
+        else None
+    )
+
+
 class ExternalLoginConfiguration(BaseAuthenticatorConfiguration):
     # Raw pass-through settings would allow switching off token checks, so this schema does not offer them.
     ADDITIONAL_UNVERIFIED_ARGS = None
@@ -42,6 +75,15 @@ class ExternalLoginConfiguration(BaseAuthenticatorConfiguration):
         required=False,
         allow_null=True,
         ui_field_label=_('Callback URL'),
+    )
+    CALLBACK_URL_AUTOMATIC = BooleanField(
+        help_text=_(
+            'On: the callback URL is built from TOWER_URL_BASE and follows it when it changes. Off: the callback URL you entered is used as it is. '
+            'Set by Belfry: it is on when the callback URL is left empty.'
+        ),
+        required=False,
+        allow_null=True,
+        ui_field_label=_('Callback URL follows the Belfry URL'),
     )
     LINK_EXISTING_USERS = BooleanField(
         help_text=_(
@@ -85,20 +127,74 @@ class ExternalLoginMixin(SocialAuthMixin):
         """Stable name of the identity source (issuer, entity id). Stored with the link; a change blocks logins."""
         return None
 
+    # --- the callback URL ----------------------------------------------------------------------------------------
+
+    def callback_is_automatic(self):
+        """Built from TOWER_URL_BASE (and following it) or entered by the administrator?"""
+        automatic = self.setting('CALLBACK_URL_AUTOMATIC', None)
+        if automatic is not None:
+            return bool(automatic)
+        stored = self.setting('CALLBACK_URL', None)
+        # login methods made before the flag existed: the callback stored at that time is only an explicit choice when it is a real address
+        return not stored or (urlsplit(stored).hostname or '').lower() in PLACEHOLDER_HOSTS
+
+    def callback_url(self):
+        if self.callback_is_automatic():
+            return callback_url_for(self.database_instance.slug)
+        return self.setting('CALLBACK_URL')
+
+    def ensure_callback_usable(self):
+        """Refuse to start a login that can not work because of the site address: a login problem (redirect), never a server error."""
+        if not self.callback_is_automatic():
+            return
+        problem = url_base_problem()
+        if problem:
+            logger.error(
+                'Login method %s (id %s) can not be used: %s Set TOWER_URL_BASE (Settings, System) or give the login method a Callback URL.',
+                self.database_instance.slug,
+                self.database_instance.pk,
+                problem,
+            )
+            raise errors.SiteUrlMisconfigured(self)
+
     def validate(self, serializer, data):
-        """Create time: slug and callback URL. The callback is built from TOWER_URL_BASE, not from the request host."""
-        if serializer.instance and 'configuration' not in data:
+        """Create or change: slug and callback URL. The callback is built from TOWER_URL_BASE, not from the request host, and follows it."""
+        instance = serializer.instance
+        if instance and 'configuration' not in data:
+            if data.get('enabled') and not instance.enabled:
+                self.check_can_enable(instance)
             return data
         configuration = data['configuration']
-        if serializer.instance:
-            slug = serializer.instance.slug
+        if instance:
+            slug = instance.slug
         else:
             data['slug'] = generate_authenticator_slug(data.get('slug'))
             slug = data['slug']
-        if not configuration.get('CALLBACK_URL'):
-            configuration['CALLBACK_URL'] = callback_url_for(slug)
-        check_https('CALLBACK_URL', configuration['CALLBACK_URL'])
+        previous = (instance.configuration if instance else None) or {}
+        given = configuration.get('CALLBACK_URL')
+        automatic = configuration.get('CALLBACK_URL_AUTOMATIC')
+        if automatic is None:
+            # not said: empty means automatic; a form that sends back the value it got keeps it automatic
+            automatic = not given or (bool(previous.get('CALLBACK_URL_AUTOMATIC')) and given == previous.get('CALLBACK_URL'))
+        if automatic:
+            enabled = data.get('enabled', instance.enabled if instance else False)
+            message = url_base_message()
+            if message and (enabled or not instance):
+                raise ValidationError({'configuration': {'CALLBACK_URL': [message]}})
+            if message:
+                # an existing, disabled login method may still be edited before the address is known: nothing is stored for the callback
+                configuration.pop('CALLBACK_URL', None)
+            else:
+                configuration['CALLBACK_URL'] = callback_url_for(slug)
+        else:
+            check_https('CALLBACK_URL', given)
+        configuration['CALLBACK_URL_AUTOMATIC'] = bool(automatic)
         return data
+
+    def check_can_enable(self, instance):
+        plugin = type(self)(database_instance=instance)
+        if plugin.callback_is_automatic() and url_base_message():
+            raise ValidationError({'detail': url_base_message()})
 
     def get_user_groups(self, extra_groups=None):
         return extra_groups or []

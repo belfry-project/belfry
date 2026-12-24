@@ -23,6 +23,7 @@ from django.urls import re_path
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.utils.translation import gettext_lazy as _
 from onelogin.saml2.auth import OneLogin_Saml2_Auth
+from onelogin.saml2.errors import OneLogin_Saml2_Error
 from onelogin.saml2.settings import OneLogin_Saml2_Settings
 from rest_framework.serializers import ValidationError
 from social_core.backends.base import BaseAuth
@@ -38,7 +39,7 @@ from ansible_base.lib.utils.response import get_relative_url
 from awx.external_auth import errors
 from awx.external_auth.models import SamlLoginState, SamlSeenAssertion
 from awx.external_auth.plugins import _saml
-from awx.external_auth.plugins._common import ExternalLoginConfiguration, ExternalLoginMixin, callback_url_for, check_https
+from awx.external_auth.plugins._common import PLACEHOLDER_HOSTS, ExternalLoginConfiguration, ExternalLoginMixin, check_https, url_base_message
 
 logger = logging.getLogger('awx.external_auth.saml')
 
@@ -234,10 +235,16 @@ class SamlPlugin(ExternalLoginMixin, BaseAuth, AbstractAuthenticatorPlugin):
         return self.setting('GROUPS_CLAIM') or PRESETS[self.setting('PRESET', 'custom')]['GROUPS_CLAIM']
 
     def acs_url(self):
-        return self.setting('CALLBACK_URL') or callback_url_for(self.database_instance.slug)
+        return self.callback_url()
 
     def sp_entity_id(self):
-        return self.setting('SP_ENTITY_ID') or self.acs_url()
+        stored = self.setting('SP_ENTITY_ID')
+        # an entity id that was filled in from the callback URL (or from the placeholder address of a fresh install) is no choice of the
+        # administrator: it follows the callback URL
+        if stored and self.callback_is_automatic():
+            if stored == self.setting('CALLBACK_URL') or (urlsplit(stored).hostname or '').lower() in PLACEHOLDER_HOSTS:
+                stored = None
+        return stored or self.acs_url()
 
     def saml_settings(self):
         return _saml.saml_settings_dict(
@@ -281,7 +288,18 @@ class SamlPlugin(ExternalLoginMixin, BaseAuth, AbstractAuthenticatorPlugin):
     # --- starting the login --------------------------------------------------------------------------------------
 
     def saml_auth(self, post=None):
-        return OneLogin_Saml2_Auth(_saml.request_data_for(self.acs_url(), post), old_settings=self.saml_settings())
+        self.ensure_callback_usable()
+        try:
+            return OneLogin_Saml2_Auth(_saml.request_data_for(self.acs_url(), post), old_settings=self.saml_settings())
+        except OneLogin_Saml2_Error as exc:
+            # the settings do not describe a working service provider: a configuration problem, not a server error
+            logger.error(
+                'SAML login method %s (id %s) has invalid settings (%s). Check TOWER_URL_BASE (Settings, System) and the login method.',
+                self.database_instance.slug,
+                self.database_instance.pk,
+                str(exc)[:200],
+            )
+            raise errors.SiteUrlMisconfigured(self)
 
     def safe_next(self):
         target = self.strategy.session_get('next') or self.data.get('next') or ''
@@ -322,6 +340,7 @@ class SamlPlugin(ExternalLoginMixin, BaseAuth, AbstractAuthenticatorPlugin):
         slug = self.database_instance.slug
         if not self.database_instance.enabled:
             raise errors.AuthenticatorDisabled(self)
+        self.ensure_callback_usable()
         if request.method != 'POST':
             raise errors.InvalidLoginState(self)
         encoded = request.POST.get('SAMLResponse')
@@ -406,11 +425,20 @@ class AuthenticatorPlugin(SamlPlugin):
     logger = logger
 
     def validate(self, serializer, data):
-        """Create time: slug, ACS URL and entity ID. They are built from TOWER_URL_BASE, not from the request host."""
+        """Create or change: slug and ACS URL, built from TOWER_URL_BASE, not from the request host.
+
+        SP_ENTITY_ID is filled in with the ACS URL when empty and kept in step with it as long as it is that (see sp_entity_id)."""
+        instance = serializer.instance
+        previous = (instance.configuration if instance else None) or {}
         data = super().validate(serializer, data)
         configuration = data.get('configuration') if isinstance(data, dict) else None
-        if configuration is not None and not configuration.get('SP_ENTITY_ID'):
-            configuration['SP_ENTITY_ID'] = configuration['CALLBACK_URL']
+        if configuration is not None and configuration.get('CALLBACK_URL_AUTOMATIC') and configuration.get('CALLBACK_URL'):
+            entity_id = configuration.get('SP_ENTITY_ID')
+            was_derived = not entity_id or (
+                previous.get('CALLBACK_URL_AUTOMATIC') and entity_id == previous.get('SP_ENTITY_ID') == previous.get('CALLBACK_URL')
+            )
+            if was_derived:
+                configuration['SP_ENTITY_ID'] = configuration['CALLBACK_URL']
         return data
 
     def add_related_fields(self, request, authenticator):
@@ -425,6 +453,10 @@ class SamlMetadataView(View):
         if authenticator is None:
             return HttpResponseNotFound()
         plugin = AuthenticatorPlugin(database_instance=authenticator)
+        message = plugin.callback_is_automatic() and url_base_message()
+        if message:
+            logger.error('SP metadata of SAML login method %s (id %s) was asked for: %s', authenticator.slug, authenticator.pk, message)
+            return HttpResponse(str(message), content_type='text/plain', status=409)
         settings_dict = plugin.saml_settings()
         settings_dict['sp'].pop('privateKey', None)
         try:
@@ -434,7 +466,7 @@ class SamlMetadataView(View):
                 raise ValueError('invalid metadata')
         except Exception:
             logger.exception('Could not build the SP metadata of authenticator %s', authenticator.pk)
-            return HttpResponse('The metadata could not be created; check the configuration.', content_type='text/plain', status=500)
+            return HttpResponse('The metadata could not be created; check the configuration.', content_type='text/plain', status=409)
         response = HttpResponse(metadata, content_type='application/samlmetadata+xml')
         response['Content-Disposition'] = 'inline; filename="belfry-saml-metadata.xml"'
         return response
