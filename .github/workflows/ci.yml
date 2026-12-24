@@ -282,6 +282,38 @@ jobs:
         if: steps.awx_operator_test.outcome != 'success'
         run: exit 1
 
+  image-vulnerabilities:
+    # Builds the belfry image like the awx-operator job and fails when it has
+    # critical or high vulnerabilities that :main does not have; accepted ones
+    # are listed in .trivyignore.yaml
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          show-progress: false
+
+      - uses: ./.github/actions/setup-ssh-agent
+        with:
+          ssh-private-key: ${{ secrets.PRIVATE_GITHUB_KEY }}
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version-file: .github/python-version
+
+      - name: Build the belfry image
+        run: |
+          VERSION=`make version-for-buildyml` make awx-kube-build IMAGE_KUBE=belfry:ci
+        env:
+          DOCKER_CACHE: --no-cache
+          HEADLESS: yes
+
+      - name: Check for new vulnerabilities
+        uses: belfry-project/.github/actions/image-cve-diff@main
+        with:
+          image: belfry:ci
+          base: ghcr.io/belfry-project/belfry:main
+
   collection-sanity:
     name: awx_collection sanity
     runs-on: ubuntu-latest
