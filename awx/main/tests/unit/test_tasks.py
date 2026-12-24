@@ -2772,7 +2772,7 @@ class TestMakeLocalCopyReqcacheFallback:
         assert dest.read_text() == 'direct content'
 
 
-@pytest.mark.parametrize('injector_cls', [cls for cls in ManagedCredentialType.registry.values() if cls.injectors])
+@pytest.mark.parametrize('injector_cls', [cls for cls in ManagedCredentialType.registry.values() if getattr(cls, 'injectors', None)])
 def test_managed_injector_redaction(injector_cls):
     """See awx.main.models.inventory.PluginFileInjector._get_shared_env
     The ordering within awx.main.tasks.jobs.BaseTask and contract with build_env

@@ -228,8 +228,8 @@ def me_inst():
 
 @pytest.fixture(scope="session", autouse=True)
 def load_all_credentials():
-    with mock.patch('awx.main.models.credential.detect_server_product_name', return_value='NOT_AWX'):
-        from awx.main.models.credential import load_credentials
+    # Load the registry the way production does (product name 'AWX'). Patching the name used to hide that the 'supported' types were not loaded.
+    from awx.main.models.credential import load_credentials
 
-        load_credentials()
-        yield
+    load_credentials()
+    yield

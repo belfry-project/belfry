@@ -47,7 +47,6 @@ from awx.main.models.rbac import (
 from awx.main.models import Team, Organization
 from awx.main.utils import encrypt_field
 from awx.main.utils.lazy_registry import LazyLoadDict
-from awx_plugins.interfaces._temporary_private_licensing_api import detect_server_product_name
 
 __all__ = ['Credential', 'CredentialType', 'CredentialInputSource', 'build_safe_env']
 
@@ -665,7 +664,9 @@ def load_credentials():
 
     awx_entry_points = {ep.name: ep for ep in entry_points(group='awx_plugins.managed_credentials')}
     supported_entry_points = {ep.name: ep for ep in entry_points(group='awx_plugins.managed_credentials.supported')}
-    plugin_entry_points = awx_entry_points if detect_server_product_name() == 'AWX' else {**awx_entry_points, **supported_entry_points}
+    # Belfry always offers every credential type AWX 24.6.1 offered. The 'supported' group (aws, azure_rm, gce, vmware, ...) must not depend on the
+    # product name, which is 'AWX' on Belfry: leaving it out empties these types on existing installations.
+    plugin_entry_points = {**awx_entry_points, **supported_entry_points}
 
     for ns, ep in plugin_entry_points.items():
         if _is_oidc_namespace_disabled(ns):
@@ -685,8 +686,6 @@ def load_credentials():
         ManagedCredentialType.registry[ns] = cred_plugin
 
     credential_plugins = {ep.name: ep for ep in entry_points(group='awx_plugins.credentials')}
-    if detect_server_product_name() == 'AWX':
-        credential_plugins = {}
 
     for ns, ep in credential_plugins.items():
         if _is_oidc_namespace_disabled(ns):
