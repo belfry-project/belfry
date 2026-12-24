@@ -1,12 +1,14 @@
+import os
 import yaml
 import json
 
-from awxkit import config, yaml_file
+from awxkit import api, config, yaml_file
+from awxkit.utils import to_str
 from awxkit.exceptions import ImportExportError
 from awxkit.api.pages import Page
 from awxkit.api.pages.api import EXPORTABLE_RESOURCES
-from awxkit.cli.format import format_response, add_formatting_import_export
-from awxkit.cli.utils import CustomRegistryMeta
+from awxkit.cli.format import FORMATTERS, format_response, add_authentication_arguments, add_formatting_import_export
+from awxkit.cli.utils import CustomRegistryMeta, cprint
 
 CONTROL_RESOURCES = ['ping', 'config', 'me', 'metrics', 'mesh_visualizer']
 
@@ -63,6 +65,38 @@ class CustomCommand(metaclass=CustomRegistryMeta):
         raise NotImplementedError()
 
 
+class Login(CustomCommand):
+    name = 'login'
+    help_text = 'authenticate and retrieve an API token'
+
+    def print_help(self, parser):
+        add_authentication_arguments(parser, os.environ)
+        parser.print_help()
+
+    def handle(self, client, parser):
+        auth = parser.add_argument_group('API token options')
+        auth.add_argument('--description', help='description of the generated API token', metavar='TEXT')
+        auth.add_argument('--conf.scope', choices=['read', 'write'], default='write')
+        if client.help:
+            self.print_help(parser)
+            raise SystemExit()
+        parsed = parser.parse_known_args()[0]
+        kwargs = {'scope': getattr(parsed, 'conf.scope', None)}
+        if getattr(parsed, 'description', None):
+            kwargs['description'] = parsed.description
+        try:
+            token = api.Api().get_oauth2_token(**kwargs)
+        except Exception as e:
+            self.print_help(parser)
+            cprint('Error retrieving an API token ({}).'.format(e.__class__), 'red')
+        else:
+            fmt = client.get_config('format')
+            if fmt == 'human':
+                print('export CONTROLLER_OAUTH_TOKEN={}'.format(token))
+            else:
+                print(to_str(FORMATTERS[fmt]({'token': token}, '.')).strip())
+
+
 class Config(CustomCommand):
     name = 'config'
     help_text = 'print current configuration values'
@@ -75,6 +109,7 @@ class Config(CustomCommand):
             'base_url': config.base_url,
             'use_sessions': config.use_sessions,
             'credentials': config.credentials,
+            'token': client.get_config('token'),
         }
 
 

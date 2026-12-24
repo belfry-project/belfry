@@ -11,8 +11,6 @@ from rest_framework.test import APIRequestFactory, force_authenticate
 
 from ansible_base.oauth2_provider.models import OAuth2AccessToken
 
-from awx.main.models import User
-
 
 class Client:
     """Calls the views the way the other API tests do, but lets the authentication classes of the API do their work (a token is a real Bearer header)."""
@@ -21,10 +19,10 @@ class Client:
         self.user = user
         self.authorization = raw_authorization or (f'Bearer {token}' if token else None)
 
-    def request(self, verb, url, data=None, **kwargs):
+    def request(self, verb, url, data=None, render=True, **kwargs):
         parsed = urllib.parse.urlparse(url)
         factory = APIRequestFactory()
-        extra = {}
+        extra = {'HTTP_ACCEPT': 'application/json', **kwargs}
         if self.authorization:
             extra['HTTP_AUTHORIZATION'] = self.authorization
         if verb in ('get', 'head', 'options', 'delete'):
@@ -35,7 +33,7 @@ class Client:
             force_authenticate(request, user=self.user)
         view, view_args, view_kwargs = resolve(parsed.path)
         response = view(request, *view_args, **view_kwargs)
-        if hasattr(response, 'render'):
+        if render and hasattr(response, 'render'):
             response.render()
         return response
 

@@ -6,7 +6,7 @@ from django.urls import re_path
 
 from channels.routing import ProtocolTypeRouter, URLRouter
 
-from ansible_base.lib.channels.middleware import DrfAuthMiddlewareStack
+from awx.main.utils.websocket_auth import DrfAuthMiddlewareStack
 
 from awx.main.utils.redis import get_redis_client
 from . import consumers

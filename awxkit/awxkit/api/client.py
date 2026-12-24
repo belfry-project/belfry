@@ -16,6 +16,17 @@ def log_elapsed(r, *args, **kwargs):  # requests hook to display API elapsed tim
     log.debug('"{0.request.method} {0.url}" elapsed: {0.elapsed}'.format(r))
 
 
+class Token_Auth(requests.auth.AuthBase):
+    """Authenticate every request with an API token: `Authorization: Bearer <token>`"""
+
+    def __init__(self, token):
+        self.token = token
+
+    def __call__(self, request):
+        request.headers['Authorization'] = 'Bearer {0.token}'.format(self)
+        return request
+
+
 class Connection(object):
     """A requests.Session wrapper for establishing connection w/ AWX instance"""
 
@@ -37,8 +48,10 @@ class Connection(object):
         self.get(config.api_base_path)  # this causes a cookie w/ the CSRF token to be set
         return dict(next=next)
 
-    def login(self, username=None, password=None, **kwargs):
-        if username and password:
+    def login(self, username=None, password=None, token=None, **kwargs):
+        if token:
+            self.session.auth = Token_Auth(token)
+        elif username and password:
             _next = kwargs.get('next')
             if _next:
                 headers = self.session.headers.copy()

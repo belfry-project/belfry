@@ -391,11 +391,12 @@ class APIView(views.APIView):
                 kwargs.pop('version')
         return super(APIView, self).dispatch(request, *args, **kwargs)
 
-    def check_permissions(self, request):
-        # Runs for every AWX view, whatever its permission_classes are, so a token that was handed out
-        # with a limited scope can never do more than that scope allows (a `read` token can not change anything).
+    def initial(self, request, *args, **kwargs):
+        # The scope of an API token is checked here, not in check_permissions: views have their own permission_classes and several
+        # override check_permissions, but all of them go through initial(). So a token that was handed out with a limited scope can
+        # never do more than that scope allows (a `read` token can not change anything), whatever the view does.
         enforce_token_restrictions(request)
-        return super(APIView, self).check_permissions(request)
+        return super(APIView, self).initial(request, *args, **kwargs)
 
 
 class GenericAPIView(generics.GenericAPIView, APIView):
