@@ -2548,7 +2548,9 @@ class BulkHostDeleteSerializer(serializers.Serializer):
             )
 
         # Getting list of all host objects, filtered by the list of the hosts to delete
-        attrs['host_qs'] = Host.objects.get_queryset().filter(pk__in=attrs['hosts']).only('id', 'inventory_id', 'name')
+        # Hosts the user cannot read are answered like hosts that do not exist, so inventory names do not leak.
+        host_base_qs = request.user.get_queryset(Host) if request else Host.objects.get_queryset()
+        attrs['host_qs'] = host_base_qs.filter(pk__in=attrs['hosts']).select_related(None).only('id', 'inventory_id', 'name')
 
         # Converting the queryset data in a dict. to reduce the number of queries when
         # manipulating the data
