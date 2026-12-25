@@ -146,7 +146,7 @@ def test_send_notifications_job_id(mocker):
 def test_send_notifications_list(mock_notifications_filter, mock_job_get, mocker):
     mock_job = mocker.MagicMock(spec=UnifiedJob)
     mock_job_get.return_value = mock_job
-    mock_notifications = [mocker.MagicMock(spec=Notification, subject="test", body={'hello': 'world'})]
+    mock_notifications = [mocker.MagicMock(spec=Notification, subject="test", body={'hello': 'world'}, status='pending')]
     mock_notifications_filter.return_value = mock_notifications
 
     system.send_notifications([1, 2], job_id=1)
