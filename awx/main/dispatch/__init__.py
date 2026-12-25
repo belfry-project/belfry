@@ -1,3 +1,4 @@
+import logging
 import os
 import psycopg
 import select
@@ -9,6 +10,8 @@ from awx.settings.application_name import get_application_name
 
 from django.conf import settings
 from django.db import connection as pg_connection
+
+logger = logging.getLogger('awx.main.dispatch')
 
 NOT_READY = ([], [], [])
 
@@ -23,19 +26,20 @@ def get_task_queuename():
 
     from awx.main.models.ha import Instance
 
-    random_task_instance = (
-        Instance.objects.filter(
-            node_type__in=(Instance.Types.CONTROL, Instance.Types.HYBRID),
-            node_state=Instance.States.READY,
-            enabled=True,
-        )
-        .only('hostname')
-        .order_by('?')
-        .first()
-    )
+    candidates = Instance.objects.filter(node_type__in=(Instance.Types.CONTROL, Instance.Types.HYBRID), enabled=True)
+    random_task_instance = candidates.filter(node_state=Instance.States.READY).only('hostname').order_by('?').first()
 
     if random_task_instance is None:
-        raise ValueError('No task instances are READY and Enabled.')
+        # Right after an installation or a restart the web pod is ready before the task pod has registered its instance (or before
+        # its first heartbeat). Failing here ended the request that asked for background work (creating a host or a project) with an
+        # error after the object was saved. Use an instance that is registered but not ready yet, which is the one that starts
+        # listening first. Without any instance the work is addressed to this node: nobody picks it up, but the periodic task
+        # manager and the next change of the inventory do the follow-up work as soon as an instance is ready.
+        random_task_instance = candidates.filter(node_state__in=(Instance.States.INSTALLED, Instance.States.UNAVAILABLE)).only('hostname').order_by('?').first()
+        if random_task_instance is None:
+            logger.warning('No task instances are READY and Enabled, the background work is not picked up until one is.')
+            return settings.CLUSTER_HOST_ID
+        logger.warning('No task instance is READY and Enabled, using %s which is not ready yet.', random_task_instance.hostname)
 
     return random_task_instance.hostname
 
