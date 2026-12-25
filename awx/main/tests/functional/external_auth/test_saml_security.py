@@ -555,11 +555,11 @@ class TestIdentity:
 
     @pytest.mark.parametrize('fmt', [TRANSIENT, EMAIL_FORMAT, 'urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified'])
     def test_other_name_id_formats_are_not_a_user_id(self, saml, saml_idp, fmt, caplog):
-        refused(saml, saml_idp, code='provider_misconfigured', name_id_format=fmt)
+        refused(saml, saml_idp, code='no_stable_identifier', name_id_format=fmt)
 
     def test_email_is_never_the_user_id(self, saml, saml_idp):
         refused(
-            saml, saml_idp, code='provider_misconfigured', name_id='alice@example.com', name_id_format=EMAIL_FORMAT, attributes={'email': ['alice@example.com']}
+            saml, saml_idp, code='no_stable_identifier', name_id='alice@example.com', name_id_format=EMAIL_FORMAT, attributes={'email': ['alice@example.com']}
         )
 
     def test_attribute_is_the_user_id_when_configured(self, make_saml_authenticator, saml_idp):
@@ -575,4 +575,4 @@ class TestIdentity:
     @pytest.mark.parametrize('values', [[], ['', ' '], ['a', 'b']])
     def test_missing_or_ambiguous_uid_attribute_is_refused(self, make_saml_authenticator, saml_idp, values):
         auth = make_saml_authenticator(UID_ATTRIBUTE='uid')
-        refused(auth, saml_idp, code='provider_misconfigured', attributes={'uid': values, 'username': ['alice']} if values else {'username': ['alice']})
+        refused(auth, saml_idp, code='no_stable_identifier', attributes={'uid': values, 'username': ['alice']} if values else {'username': ['alice']})

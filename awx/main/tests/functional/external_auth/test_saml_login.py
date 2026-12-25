@@ -277,7 +277,7 @@ class TestEntraSaml:
 
     def test_default_name_id_without_object_id_is_refused(self, make_saml_authenticator, entra_idp):
         auth = make_saml_authenticator(idp=entra_idp, PRESET='entra_id')
-        failed(self.login(auth, entra_idp, attributes={'email': ['x@contoso.com']})[1], 'provider_misconfigured')
+        failed(self.login(auth, entra_idp, attributes={'email': ['x@contoso.com']})[1], 'no_stable_identifier')
 
 
 class TestGroupsAndMaps:
