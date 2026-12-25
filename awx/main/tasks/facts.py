@@ -27,11 +27,24 @@ TAGGED_CACHE_PREFIX = 's1_'
 TAGGED_CACHE_PAYLOAD_KEY = '__payload__'
 
 
+def _is_plain_file_name(hostname):
+    return bool(hostname) and hostname not in ('.', '..') and '/' not in hostname and '\\' not in hostname and '\0' not in hostname
+
+
+def _inside(directory, filepath):
+    """True when filepath, with symbolic links resolved, is below directory."""
+    base = os.path.realpath(directory)
+    return os.path.realpath(filepath).startswith(base + os.sep)
+
+
 def _fact_cache_files(fact_cache_dir, hostname, hostnames):
     """Return (path, tagged) for each cache file that may hold facts for a host.
 
     The tagged file is left out when its name is also another host's plain file.
+    A host name that is not a plain file name (a path separator, ``..``) gets no file.
     """
+    if not _is_plain_file_name(hostname):
+        return []
     files = [(os.path.join(fact_cache_dir, hostname), False)]
     if TAGGED_CACHE_PREFIX + hostname not in hostnames:
         files.append((os.path.join(fact_cache_dir, TAGGED_CACHE_PREFIX + hostname), True))
@@ -83,7 +96,7 @@ def start_fact_cache(hosts, artifacts_dir, timeout=None, inventory_id=None, log_
             continue  # facts are expired - do not write them
 
         files = _fact_cache_files(fact_cache_dir, host.name, hostnames)
-        if not all(os.path.realpath(filepath).startswith(fact_cache_dir) for filepath, _ in files):
+        if not files or not all(_inside(fact_cache_dir, filepath) for filepath, _ in files):
             logger.error(f'facts for host {smart_str(host.name)} could not be cached')
             hosts_cached[host.name] = False
             continue
@@ -118,6 +131,11 @@ def start_fact_cache(hosts, artifacts_dir, timeout=None, inventory_id=None, log_
         }
         with open(summary_file, 'w', encoding='utf-8') as f:
             json.dump(summary_data, f, indent=2)
+        # Fact files newer than this were written by the job. The caller keeps this value: the summary file is in the artifacts
+        # directory, which the job can rewrite (including its modification time).
+        # Rounded down to two seconds like the time stamps in a zip file, which is how the files travel back from the job.
+        return float(int(os.path.getmtime(summary_file)) // 2 * 2)
+    return None
 
 
 @log_excess_runtime(
@@ -126,7 +144,7 @@ def start_fact_cache(hosts, artifacts_dir, timeout=None, inventory_id=None, log_
     msg='Inventory {inventory_id} host facts: updated {updated_ct}, cleared {cleared_ct}, unchanged {unmodified_ct}, took {delta:.3f} s',
     add_log_data=True,
 )
-def finish_fact_cache(host_qs, artifacts_dir, job_id=None, inventory_id=None, job_created=None, log_data=None):
+def finish_fact_cache(host_qs, artifacts_dir, job_id=None, inventory_id=None, job_created=None, log_data=None, facts_write_time=None):
     log_data = log_data or {}
     log_data['inventory_id'] = inventory_id
     log_data['updated_ct'] = 0
@@ -141,12 +159,16 @@ def finish_fact_cache(host_qs, artifacts_dir, job_id=None, inventory_id=None, jo
     try:
         with open(summary_path, 'r', encoding='utf-8') as f:
             summary = json.load(f)
-        facts_write_time = os.path.getmtime(summary_path)
+        if facts_write_time is None:
+            # Callers should pass the time that start_fact_cache returned; the file time is under the control of the job.
+            facts_write_time = os.path.getmtime(summary_path)
     except (json.JSONDecodeError, OSError) as e:
         logger.error(f'Error reading summary file at {summary_path}: {e}')
         return
 
-    hosts_cached_map = summary.get('hosts_cached', {})
+    hosts_cached_map = summary.get('hosts_cached', {}) if isinstance(summary, dict) else {}
+    if not isinstance(hosts_cached_map, dict):
+        hosts_cached_map = {}
     fact_cache_dir = os.path.join(artifacts_dir, 'fact_cache')
 
     # Phase 1: Scan files on disk to discover which hosts have updated or missing facts
@@ -157,7 +179,7 @@ def finish_fact_cache(host_qs, artifacts_dir, job_id=None, inventory_id=None, jo
         updated = None
         missing = False
         for filepath, tagged in _fact_cache_files(fact_cache_dir, hostname, hosts_cached_map):
-            if os.path.islink(filepath):
+            if os.path.islink(filepath) or not _inside(fact_cache_dir, filepath):
                 logger.error(f'Invalid path for facts file: {filepath}')
                 missing = True
                 continue

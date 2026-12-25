@@ -272,3 +272,48 @@ class TestSlicedJobFactCache:
                 assert h.ansible_facts.get('updated') is True, f'{h.name} should have updated facts'
             else:
                 assert h.ansible_facts == {'old': True}, f'{h.name} should be unchanged'
+
+
+@pytest.mark.django_db
+class TestFinishFactCacheUntrustedSummary:
+    """The summary file is rewritten by the job: it must not choose paths or times."""
+
+    def _setup(self, organization, artifacts_dir, names):
+        inv = Inventory.objects.create(organization=organization, name='untrusted-inv')
+        hosts = {}
+        for name in names:
+            h = inv.hosts.create(name=name)
+            hosts[name] = h
+        write_time = start_fact_cache(inv.hosts.all(), artifacts_dir=artifacts_dir, timeout=0, inventory_id=inv.id)
+        return inv, hosts, write_time
+
+    def test_host_name_with_path_does_not_read_other_files(self, organization, artifacts_dir, tmp_path):
+        secret = tmp_path / 'other-tenant.json'
+        secret.write_text(json.dumps({'secret': 'value'}))
+        os.utime(secret, (time.time() + 60, time.time() + 60))
+        inv, hosts, write_time = self._setup(organization, artifacts_dir, ['plain', str(secret)])
+        finish_fact_cache(inv.hosts, artifacts_dir=artifacts_dir, inventory_id=inv.id, facts_write_time=write_time)
+        assert Host.objects.get(name=str(secret)).ansible_facts == {}
+
+    def test_names_that_are_not_hosts_are_ignored(self, organization, artifacts_dir, tmp_path):
+        outside = tmp_path / 'outside.json'
+        outside.write_text(json.dumps({'secret': 'value'}))
+        os.utime(outside, (time.time() + 60, time.time() + 60))
+        inv, hosts, write_time = self._setup(organization, artifacts_dir, ['plain'])
+        summary_path = os.path.join(artifacts_dir, 'host_cache_summary.json')
+        with open(summary_path, 'w') as f:
+            json.dump({'hosts_cached': {str(outside): True, '../outside.json': True, 'plain': True}}, f)
+        finish_fact_cache(inv.hosts, artifacts_dir=artifacts_dir, inventory_id=inv.id, facts_write_time=write_time)
+        assert Host.objects.get(name='plain').ansible_facts == {}
+
+    def test_summary_time_is_not_trusted(self, organization, artifacts_dir):
+        inv, hosts, write_time = self._setup(organization, artifacts_dir, ['plain'])
+        # the reference file written by start_fact_cache is unchanged, but the job moves the summary's time into the past
+        summary_path = os.path.join(artifacts_dir, 'host_cache_summary.json')
+        os.utime(summary_path, (315532800, 315532800))  # 1980
+        fact_file = os.path.join(artifacts_dir, 'fact_cache', 'plain')
+        with open(fact_file, 'w') as f:
+            json.dump({'planted': True}, f)
+        os.utime(fact_file, (write_time - 100, write_time - 100))
+        finish_fact_cache(inv.hosts, artifacts_dir=artifacts_dir, inventory_id=inv.id, facts_write_time=write_time)
+        assert Host.objects.get(name='plain').ansible_facts == {}

@@ -1439,7 +1439,7 @@ class RunJob(SourceControlMixin, BaseTask):
         # where ansible expects to find it
         if self.should_use_fact_cache():
             job.log_lifecycle("start_job_fact_cache")
-            self.hosts_with_facts_cached = start_fact_cache(
+            self.fact_cache_write_time = start_fact_cache(
                 job.get_hosts_for_fact_cache(), artifacts_dir=os.path.join(private_data_dir, 'artifacts', str(job.id)), inventory_id=job.inventory_id
             )
 
@@ -1468,6 +1468,7 @@ class RunJob(SourceControlMixin, BaseTask):
                 job_id=job.id,
                 inventory_id=job.inventory_id,
                 job_created=job.created,
+                facts_write_time=getattr(self, 'fact_cache_write_time', None),
             )
 
 
