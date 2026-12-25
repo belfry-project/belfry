@@ -11,6 +11,10 @@ from django.test.utils import CaptureQueriesContext
 CAN_COPY_QUERY_BUDGET = 4
 # add_credential (copy) evaluation, use_credential (use) evaluation, credential lookup
 LIST_QUERIES_PER_CREDENTIAL = 3
+# A request can pay a query that has nothing to do with the rows: when a cached setting expires between the two measured requests
+# it is read again (seen once in CI: 31 queries more instead of 30). The regression this test catches (a can_copy that costs 9 per row) adds 6 per row
+# (60 over the 10 extra rows), so a few queries of noise do not weaken it.
+LIST_QUERY_NOISE = 5
 # Row counts for the list view slope; both pages stay under the default page size of 25
 WARMUP_ROWS = 1
 SMALL_PAGE_ROWS = 10
@@ -186,4 +190,4 @@ def test_credential_list_capabilities_query_slope(role_name, get, alice, organiz
 
     list_query_count(WARMUP_ROWS)
     small, large = list_query_count(SMALL_PAGE_ROWS), list_query_count(LARGE_PAGE_ROWS)
-    assert (large - small) / (LARGE_PAGE_ROWS - SMALL_PAGE_ROWS) <= LIST_QUERIES_PER_CREDENTIAL
+    assert large - small <= LIST_QUERIES_PER_CREDENTIAL * (LARGE_PAGE_ROWS - SMALL_PAGE_ROWS) + LIST_QUERY_NOISE
