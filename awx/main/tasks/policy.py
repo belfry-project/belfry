@@ -440,8 +440,9 @@ def evaluate_policy(instance):
                     continue
 
                 result_data = result_serializer.validated_data
-                if not result_data.get("allowed") and (result_violations := result_data.get("violations")):
-                    violations[path_type] = result_violations
+                if not result_data.get("allowed"):
+                    # A denial without a message is still a denial.
+                    violations[path_type] = result_data.get("violations") or [_('The policy denied the job without giving a reason.')]
 
             format_results = dict()
             if any(errors[e] for e in errors):

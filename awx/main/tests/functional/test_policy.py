@@ -281,6 +281,17 @@ def test_evaluate_policy_not_allowed(opa_client, job):
 
 
 @pytest.mark.django_db
+def test_evaluate_policy_denied_without_violations(opa_client, job):
+    opa_client.query_rule.return_value = {"result": {"allowed": False, "violations": []}}
+
+    with pytest.raises(PolicyEvaluationError) as pe:
+        policy.evaluate_policy(job)
+
+    exception = _parse_exception_message(pe)
+    assert exception["Violations"]["Organization"] == ["The policy denied the job without giving a reason."]
+
+
+@pytest.mark.django_db
 def test_evaluate_policy_not_found(opa_client, job):
     response = {}
     opa_client.query_rule.return_value = response
