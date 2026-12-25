@@ -1298,10 +1298,13 @@ def update_host_smart_inventory_memberships():
     changed_inventories = set([])
     for smart_inventory in smart_inventories:
         try:
-            changed = update_smart_memberships_for_inventory(smart_inventory)
+            # A savepoint per inventory: a filter that makes the database fail (for example a fact value that does not fit a number)
+            # must not stop the update of the other smart inventories.
+            with transaction.atomic():
+                changed = update_smart_memberships_for_inventory(smart_inventory)
             if changed:
                 changed_inventories.add(smart_inventory)
-        except IntegrityError:
+        except DatabaseError:
             logger.exception('Failed to update smart inventory memberships for {}'.format(smart_inventory.pk))
     # Update computed fields for changed inventories outside atomic action
     for smart_inventory in changed_inventories:
