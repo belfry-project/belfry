@@ -4,7 +4,7 @@ import os
 
 from django.core.management.base import BaseCommand
 from django.conf import settings
-from django.db import transaction
+from django.db import connection, transaction
 from django.db.models.signals import post_save
 
 from awx.conf import settings_registry
@@ -13,6 +13,8 @@ from awx.conf.models import Setting
 from awx.conf.signals import on_post_save_setting
 from awx.main.models import UnifiedJob, Credential, NotificationTemplate, Job, JobTemplate, WorkflowJob, WorkflowJobTemplate
 from awx.main.utils.encryption import encrypt_field, decrypt_field, encrypt_value, decrypt_value, get_encryption_key
+
+ARCHIVED_OAUTH2_APPLICATIONS = 'legacy_auth_oauth2application'
 
 
 class Command(BaseCommand):
@@ -48,6 +50,7 @@ class Command(BaseCommand):
         self._unified_jobs()
         self._settings()
         self._survey_passwords()
+        self._oauth2_applications_archive()
         self._authenticators()
         return self.new_key
 
@@ -121,4 +124,25 @@ class Command(BaseCommand):
         # Login method secrets and per-user data are encrypted by django-ansible-base with a key derived from SECRET_KEY only
         from awx.external_auth.secrets import reencrypt_authenticators
 
-        reencrypt_authenticators(self.old_key, self.new_key)
+        skipped = reencrypt_authenticators(self.old_key, self.new_key)
+        for name in skipped:
+            self.stderr.write(
+                f'WARNING: login method "{name}" was skipped: its plugin can not be imported, so it is not known which of its settings are secret. '
+                'Its secrets are still encrypted with the old key and will not work with the new one.'
+            )
+
+    def _oauth2_applications_archive(self):
+        # The migration that removed the OAuth 2 applications of AWX kept them in an archive table, with the client secret
+        # still encrypted (key derived from the secret key only, as for survey passwords). Belfry does not use these rows.
+        if ARCHIVED_OAUTH2_APPLICATIONS not in connection.introspection.table_names():
+            return
+        qn = connection.ops.quote_name
+        table = qn(ARCHIVED_OAUTH2_APPLICATIONS)
+        with connection.cursor() as cursor:
+            cursor.execute(f'SELECT id, client_secret FROM {table}')
+            rows = cursor.fetchall()
+            for pk, client_secret in rows:
+                if not client_secret or not client_secret.startswith('$encrypted$'):
+                    continue
+                raw = decrypt_value(get_encryption_key('value', None, secret_key=self.old_key), client_secret)
+                cursor.execute(f'UPDATE {table} SET client_secret = %s WHERE id = %s', [encrypt_value(raw, pk=None, secret_key=self.new_key), pk])
