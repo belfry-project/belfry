@@ -1813,8 +1813,8 @@ class JobAccess(BaseAccess):
         org_access_qs = Organization.objects.filter(
             Q(pk__in=Organization.access_ids_qs(self.user, 'change')) | Q(pk__in=Organization.access_ids_qs(self.user, 'audit_organization'))
         )
-        # Belfry: jobs without a job template (direct playbook launches) are visible to whoever launched them
-        own_templateless = Q(job_template__isnull=True, created_by=self.user)
+        # Belfry: jobs without a job template (direct playbook launches) are visible to whoever launched them, as long as they can read the project
+        own_templateless = Q(job_template__isnull=True, created_by=self.user, project_id__in=Project.access_ids_qs(self.user, 'view'))
         if not org_access_qs.exists():
             return qs.filter(Q(job_template__in=JobTemplate.access_qs(self.user, 'view')) | own_templateless)
 
@@ -2692,8 +2692,8 @@ class UnifiedJobAccess(BaseAccess):
         inv_pk_qs = Inventory.access_ids_qs(self.user, 'view')
         return self.model.objects.filter(
             Q(unified_job_template_id__in=UnifiedJobTemplate.access_ids_qs(self.user, 'view'))
-            # Belfry: jobs without a job template (direct playbook launches) are visible to whoever launched them
-            | Q(pk__in=Job.objects.filter(job_template__isnull=True, created_by=self.user).values('pk'))
+            # Belfry: jobs without a job template (direct playbook launches) are visible to whoever launched them, as long as they can read the project
+            | Q(pk__in=Job.objects.filter(job_template__isnull=True, created_by=self.user, project_id__in=Project.access_ids_qs(self.user, 'view')).values('pk'))
             | Q(
                 pk__in=InventoryUpdate.objects.filter(
                     inventory_source__inventory__id__in=inv_pk_qs,
