@@ -305,6 +305,9 @@ SESSION_COOKIE_SECURE = True
 # Note: This setting may be overridden by database settings.
 SESSION_COOKIE_AGE = 1800
 
+# A session ends this many seconds after the login, even when it is in use all the time. 0 (the default) turns this off.
+SESSION_ABSOLUTE_AGE = 0
+
 # Option to change userLoggedIn cookie SameSite policy.
 USER_COOKIE_SAMESITE = 'Lax'
 
@@ -972,6 +975,7 @@ MIDDLEWARE = [
     'awx.main.middleware.SettingsCacheMiddleware',
     'awx.main.middleware.TimingMiddleware',
     'django.contrib.sessions.middleware.SessionMiddleware',
+    'awx.main.middleware.SessionAbsoluteAgeMiddleware',
     'awx.main.middleware.MigrationRanCheckMiddleware',
     'corsheaders.middleware.CorsMiddleware',
     'django.middleware.locale.LocaleMiddleware',

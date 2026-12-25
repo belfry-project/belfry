@@ -10,6 +10,8 @@ from pathlib import Path, PurePosixPath
 
 from django.conf import settings
 from django.contrib.auth import BACKEND_SESSION_KEY, logout
+from django.contrib.auth.signals import user_logged_in
+from django.dispatch import receiver
 from django.db.migrations.recorder import MigrationRecorder
 from django.db import connection
 from django.shortcuts import redirect
@@ -61,6 +63,33 @@ class TimingMiddleware(threading.local, MiddlewareMixin):
             extra=dict(python_objects=dict(request=request, response=response, X_API_TOTAL_TIME=response["X-API-Total-Time"])),
         )
         return response
+
+
+SESSION_STARTED_KEY = '_belfry_session_started'
+
+
+@receiver(user_logged_in)
+def remember_session_start(sender, request=None, **kwargs):
+    if request is not None and hasattr(request, 'session'):
+        request.session[SESSION_STARTED_KEY] = int(time.time())
+
+
+class SessionAbsoluteAgeMiddleware(MiddlewareMixin):
+    """
+    Ends a session SESSION_ABSOLUTE_AGE seconds after the login, however often it is used (0 turns this off).
+    Must run after the session middleware and before the authentication middleware.
+    """
+
+    def process_request(self, request):
+        max_age = int(getattr(settings, 'SESSION_ABSOLUTE_AGE', 0) or 0)
+        if max_age <= 0 or not hasattr(request, 'session') or request.session.is_empty():
+            return
+        started = request.session.get(SESSION_STARTED_KEY)
+        if started is None:
+            # a session from before the setting was turned on starts counting now
+            request.session[SESSION_STARTED_KEY] = int(time.time())
+        elif time.time() - started > max_age:
+            request.session.flush()
 
 
 class SessionTimeoutMiddleware(MiddlewareMixin):

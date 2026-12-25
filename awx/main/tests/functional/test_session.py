@@ -56,3 +56,35 @@ def test_session_overlimit(emit, admin, alice):
     store = import_module(settings.SESSION_ENGINE).SessionStore()
     store.create_model_instance({SESSION_KEY: alice.pk}).save()
     assert Session.objects.count() == 4
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('absolute_age, ended', [(3600, True), (0, False)])
+def test_session_absolute_age(admin, absolute_age, ended):
+    from django.contrib.auth import login
+    from django.contrib.sessions.backends.db import SessionStore
+    from django.test import RequestFactory
+
+    from awx.main.middleware import SessionAbsoluteAgeMiddleware
+
+    def request_with(session):
+        request = RequestFactory().get('/api/v2/me/')
+        request.session = session
+        return request
+
+    now = 1_800_000_000
+    middleware = SessionAbsoluteAgeMiddleware(lambda request: None)
+    session = SessionStore()
+    login_request = request_with(session)
+    login_request.user = admin
+    with mock.patch('awx.main.middleware.time.time', return_value=now):
+        login(login_request, admin, backend='django.contrib.auth.backends.ModelBackend')
+    with override_settings(SESSION_ABSOLUTE_AGE=absolute_age), mock.patch('awx.main.middleware.time.time') as fake_time:
+        # in use every 20 minutes, the idle timeout would never end it
+        for minutes in (20, 40, 60):
+            fake_time.return_value = now + minutes * 60
+            middleware.process_request(request_with(session))
+            assert SESSION_KEY in session
+        fake_time.return_value = now + 61 * 60
+        middleware.process_request(request_with(session))
+        assert (SESSION_KEY not in session) is ended
