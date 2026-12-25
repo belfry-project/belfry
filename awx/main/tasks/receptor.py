@@ -29,6 +29,7 @@ from dispatcherd.publish import task
 
 # AWX
 from awx.main.utils.execution_environments import get_default_pod_spec
+from awx.main.utils import runner_streaming
 from awx.main.exceptions import ReceptorNodeNotFound
 from awx.main.utils.common import (
     deepmerge,
@@ -46,6 +47,9 @@ from awx.main.dispatch import get_task_queuename
 from receptorctl.socket_interface import ReceptorControl
 
 from filelock import FileLock
+
+# The archive that a job sends back must stay inside the artifact directory: check it before it is extracted.
+runner_streaming.install()
 
 logger = logging.getLogger('awx.main.tasks.receptor')
 __RECEPTOR_CONF = '/etc/receptor/receptor.conf'
