@@ -253,7 +253,7 @@ JOB_EVENT_BUFFER_SECONDS = 1
 # How long a callback receiver worker keeps job events it can not save because the database is not available.
 # It tries again every few seconds. After this time the events it holds are dropped, so that the worker does not
 # hold on to them for ever.
-JOB_EVENT_DB_OUTAGE_TOLERANCE = 600
+JOB_EVENT_DB_OUTAGE_TOLERANCE = 1800
 
 # The interval at which callback receiver statistics should be
 # recorded

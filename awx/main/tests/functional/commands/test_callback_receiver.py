@@ -3,14 +3,15 @@ import time
 from unittest import mock
 from uuid import uuid4
 
-from django.db import OperationalError
+from django.db import IntegrityError, OperationalError
 from django.test import TransactionTestCase
 
 from awx.main.dispatch.worker.callback import job_stats_wrapup, CallbackBrokerWorker
 
 from awx.main.models.jobs import Job
 from awx.main.models.inventory import InventoryUpdate, InventorySource
-from awx.main.models.events import InventoryUpdateEvent
+from awx.main.models.events import InventoryUpdateEvent, JobEvent
+from awx.main.models.unified_jobs import UnifiedJob
 
 
 @pytest.mark.django_db
@@ -163,6 +164,52 @@ class TestCallbackBrokerWorker(TransactionTestCase):
         assert 3 <= calls <= 8  # gave up after the tolerance, not before and not never
         assert worker.buff == {}
         assert InventoryUpdateEvent.objects.filter(uuid=events[0].uuid).count() == 0
+
+    def test_the_stats_event_is_not_lost_when_the_database_is_unavailable(self):
+        # creating the stats event of a job uses the database at once, before the event is in the buffer
+        job = Job.objects.create(name='outage', status='successful')
+        body = {'job_id': job.id, 'event': 'playbook_on_stats', 'uuid': str(uuid4()), 'counter': 94, 'event_data': {}, 'stdout': 'PLAY RECAP'}
+        real_create = JobEvent.create_from_data
+        calls = []
+
+        def create_from_data(**kwargs):
+            calls.append(kwargs)
+            if len(calls) <= 5:
+                raise OperationalError('remaining connection slots are reserved')
+            return real_create(**kwargs)
+
+        worker = CallbackBrokerWorker()
+        with mock.patch.object(JobEvent, 'create_from_data', create_from_data), mock.patch('awx.main.dispatch.worker.callback.time.sleep') as sleep:
+            with mock.patch.object(worker, 'flush'):
+                worker.perform_work(body)
+
+        assert len(calls) == 6
+        assert max(c.args[0] for c in sleep.call_args_list) <= 30
+        assert [e.uuid for e in worker.buff[JobEvent]] == [body['uuid']]
+
+    def test_another_error_of_the_stats_event_is_not_retried(self):
+        worker = CallbackBrokerWorker()
+        with mock.patch.object(JobEvent, 'create_from_data', side_effect=IntegrityError('duplicate')) as create:
+            with mock.patch('awx.main.dispatch.worker.callback.time.sleep') as sleep:
+                worker.perform_work({'job_id': 1, 'event': 'playbook_on_stats', 'uuid': str(uuid4())})
+        assert create.call_count == 1
+        sleep.assert_not_called()
+
+    def test_wrapup_is_repeated_while_the_database_is_unavailable(self):
+        job = Job.objects.create(name='wrapup', status='successful')
+        real_get = UnifiedJob.objects.select_for_update
+        calls = []
+
+        def select_for_update(*args, **kwargs):
+            calls.append(1)
+            if len(calls) <= 3:
+                raise OperationalError('connection refused')
+            return real_get(*args, **kwargs)
+
+        with mock.patch.object(UnifiedJob.objects, 'select_for_update', select_for_update), mock.patch('awx.main.dispatch.worker.callback.time.sleep'):
+            job_stats_wrapup(job.id)
+        job.refresh_from_db()
+        assert job.host_status_counts == {}  # not None: the events count as processed
 
     def test_an_error_that_is_not_a_database_error_is_not_retried_for_long(self):
         worker = CallbackBrokerWorker()
