@@ -128,6 +128,24 @@ register(
 )
 
 register(
+    'NOTIFICATION_SEND_TIMEOUT',
+    field_class=fields.IntegerField,
+    min_value=1,
+    default=30,
+    label=_('Notification Send Timeout'),
+    help_text=_(
+        'Number of seconds a notification waits for its destination to answer. '
+        'A notification that gets no answer in time is marked as failed. '
+        'For types that send a request to a URL, redirects count within the same time. '
+        'For types that send a request to a URL, the connection itself is not given more than 10 seconds. '
+        'The email type has its own timeout setting.'
+    ),
+    category=_('System'),
+    category_slug='system',
+    unit=_('seconds'),
+)
+
+register(
     'CREDENTIAL_LOOKUP_AMBIENT_AUTH_ALLOW_LIST',
     field_class=fields.StringListField,
     default=[],

@@ -5,12 +5,13 @@ import datetime
 import json
 import logging
 import requests
+from requests.exceptions import RequestException
 import dateutil.parser as dp
 
 from django.utils.encoding import smart_str
 from django.utils.translation import gettext_lazy as _
 
-from awx.main.notifications.base import AWXBaseEmailBackend
+from awx.main.notifications.base import AWXBaseEmailBackend, describe_request_error, request_timeout
 from awx.main.notifications.custom_notification_base import CustomNotificationBase
 from awx.main.notifications.url_validation import SSRFBlockedError, validate_url
 
@@ -54,8 +55,9 @@ class GrafanaBackend(AWXBaseEmailBackend, CustomNotificationBase):
     ):
         super(GrafanaBackend, self).__init__(fail_silently=fail_silently)
         self.grafana_key = grafana_key
-        self.dashboardId = int(dashboardId) if dashboardId != '' else None
-        self.panelId = int(panelId) if panelId != '' else None
+        # The IDs are optional: the API stores only the fields that were sent, and the form sends an empty string for an empty field
+        self.dashboardId = int(dashboardId) if dashboardId not in (None, '') else None
+        self.panelId = int(panelId) if panelId not in (None, '') else None
         self.annotation_tags = annotation_tags if annotation_tags is not None else []
         self.grafana_no_verify_ssl = grafana_no_verify_ssl
         self.isRegion = isRegion
@@ -75,7 +77,8 @@ class GrafanaBackend(AWXBaseEmailBackend, CustomNotificationBase):
         for m in messages:
             grafana_data = {}
             grafana_headers = {}
-            if 'started' in m.body:
+            # a job that never started (for example one that failed to launch) has no start time
+            if isinstance(m.body, dict) and m.body.get('started'):
                 try:
                     epoch = datetime.datetime.fromtimestamp(0, tz=datetime.timezone.utc)
                     grafana_data['time'] = grafana_data['timeEnd'] = int(
@@ -83,10 +86,11 @@ class GrafanaBackend(AWXBaseEmailBackend, CustomNotificationBase):
                     )
                     if m.body.get('finished'):
                         grafana_data['timeEnd'] = int((dp.parse(m.body['finished']).replace(tzinfo=datetime.timezone.utc) - epoch).total_seconds() * 1000)
-                except ValueError:
-                    logger.error(smart_str(_("Error converting time {} or timeEnd {} to int.").format(m.body['started'], m.body['finished'])))
+                except (ValueError, TypeError, OverflowError):
+                    started, finished = m.body.get('started'), m.body.get('finished')
+                    logger.error(smart_str(_("Error converting time {} or timeEnd {} to int.").format(started, finished)))
                     if not self.fail_silently:
-                        raise Exception(smart_str(_("Error converting time {} and/or timeEnd {} to int.").format(m.body['started'], m.body['finished'])))
+                        raise Exception(smart_str(_("Error converting time {} and/or timeEnd {} to int.").format(started, finished)))
             grafana_data['isRegion'] = self.isRegion
             if self.dashboardId is not None:
                 grafana_data['dashboardId'] = self.dashboardId
@@ -107,13 +111,23 @@ class GrafanaBackend(AWXBaseEmailBackend, CustomNotificationBase):
                     raise Exception(str(e))
                 continue
 
-            r = requests.post(
-                url,
-                json=grafana_data,
-                headers=grafana_headers,
-                verify=(not self.grafana_no_verify_ssl),
-                allow_redirects=False,
-            )
+            try:
+                r = requests.post(
+                    url,
+                    json=grafana_data,
+                    headers=grafana_headers,
+                    verify=(not self.grafana_no_verify_ssl),
+                    allow_redirects=False,
+                    timeout=request_timeout(),
+                    stream=True,
+                )
+            except RequestException as e:
+                err = smart_str(_("Error sending notification grafana: {}").format(describe_request_error(e)))
+                logger.error(err)
+                if not self.fail_silently:
+                    raise Exception(err) from None
+                continue
+            r.close()
 
             if r.status_code < 200 or r.status_code >= 300:
                 logger.error(smart_str(_("Error sending notification grafana: {}").format(r.status_code)))

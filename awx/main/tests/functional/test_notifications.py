@@ -178,7 +178,7 @@ def test_custom_environment_injection(post, user, organization):
     )
     template = NotificationTemplate.objects.get(pk=response.data['id'])
     with (
-        pytest.raises(ConnectionError),
+        pytest.raises(Exception, match='the connection to the destination failed'),
         override_settings(AWX_TASK_ENV={'HTTPS_PROXY': '192.168.50.100:1234'}),
         mock.patch.object(HTTPAdapter, 'send') as fake_send,
     ):
@@ -196,10 +196,16 @@ def mock_post(*args, **kwargs):
         def __init__(self):
             self.status_code = 200
 
+        def close(self):
+            pass
+
     class MockRedirectResponse:
         def __init__(self):
             self.status_code = 301
             self.headers = {"Location": "http://goodendpoint"}
+
+        def close(self):
+            pass
 
     if kwargs['url'] == "http://goodendpoint":
         return MockGoodResponse()

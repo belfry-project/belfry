@@ -1,6 +1,7 @@
 # Copyright (c) 2016 Ansible, Inc.
 # All Rights Reserved.
 
+import socket
 import time
 import ssl
 import logging
@@ -8,10 +9,12 @@ import logging
 from django.utils.encoding import smart_str
 from django.utils.translation import gettext_lazy as _
 
-from awx.main.notifications.base import AWXBaseEmailBackend
+from awx.main.notifications.base import AWXBaseEmailBackend, send_timeout
 from awx.main.notifications.custom_notification_base import CustomNotificationBase
 
 logger = logging.getLogger('awx.main.notifications.irc_backend')
+# Seconds to wait for the server to welcome the client and take the messages, after the connection is made
+DELIVERY_TIMEOUT = 60
 
 
 def _irc():
@@ -56,16 +59,24 @@ class IrcBackend(AWXBaseEmailBackend, CustomNotificationBase):
         context.verify_mode = ssl.CERT_NONE
         return context.wrap_socket(sock, server_hostname=self.server)
 
+    def _connect(self, server_address):
+        # irc.connection.Factory has no timeout, so a server that accepts the connection and then says nothing
+        # (or never finishes the TLS handshake) would block the worker for ever
+        sock = socket.create_connection(server_address, timeout=send_timeout())
+        if self.use_ssl:
+            try:
+                return self._wrap_socket(sock)
+            except BaseException:
+                sock.close()
+                raise
+        return sock
+
     def open(self):
         if self.connection is not None:
             return False
 
-        irc_client, irc_connection = _irc()
+        irc_client, _unused = _irc()
 
-        if self.use_ssl:
-            connection_factory = irc_connection.Factory(wrapper=self._wrap_socket)
-        else:
-            connection_factory = irc_connection.Factory()
         try:
             self.reactor = irc_client.Reactor()
             self.connection = self.reactor.server().connect(
@@ -73,7 +84,7 @@ class IrcBackend(AWXBaseEmailBackend, CustomNotificationBase):
                 self.port,
                 self.nickname,
                 password=self.password,
-                connect_factory=connection_factory,
+                connect_factory=self._connect,
             )
         except irc_client.ServerConnectionError as e:
             logger.error(smart_str(_("Exception connecting to irc server: {}").format(e)))
@@ -104,6 +115,8 @@ class IrcBackend(AWXBaseEmailBackend, CustomNotificationBase):
     def send_messages(self, messages):
         if self.connection is None:
             self.open()
+        if self.connection is None:
+            return 0
         self.channels = {}
         self.channels_sent = 0
         for m in messages:
@@ -115,8 +128,16 @@ class IrcBackend(AWXBaseEmailBackend, CustomNotificationBase):
         self.connection.add_global_handler("join", self.on_join)
         start_time = time.time()
         process_time = time.time()
-        while self.channels_sent < len(self.channels) and (process_time - start_time) < 60:
+        while self.channels_sent < len(self.channels) and (process_time - start_time) < DELIVERY_TIMEOUT:
             self.reactor.process_once(0.1)
             process_time = time.time()
         self.reactor.disconnect_all()
+        if self.channels_sent < len(self.channels) and not self.fail_silently:
+            raise Exception(
+                smart_str(
+                    _("IRC notification was not delivered to {} of {} targets: the server did not accept it in time").format(
+                        len(self.channels) - self.channels_sent, len(self.channels)
+                    )
+                )
+            )
         return self.channels_sent

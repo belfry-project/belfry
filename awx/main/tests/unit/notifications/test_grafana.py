@@ -33,6 +33,8 @@ def test_send_messages():
             json={'text': 'test subject', 'isRegion': True, 'timeEnd': 120000, 'time': 60000},
             verify=True,
             allow_redirects=False,
+            timeout=(10, 30),
+            stream=True,
         )
         assert sent_messages == 1
 
@@ -64,6 +66,8 @@ def test_send_messages_with_no_verify_ssl():
             json={'text': 'test subject', 'isRegion': True, 'timeEnd': 120000, 'time': 60000},
             verify=False,
             allow_redirects=False,
+            timeout=(10, 30),
+            stream=True,
         )
         assert sent_messages == 1
 
@@ -96,6 +100,8 @@ def test_send_messages_with_dashboardid(dashboardId):
             json={'text': 'test subject', 'isRegion': True, 'timeEnd': 120000, 'time': 60000, 'dashboardId': dashboardId},
             verify=True,
             allow_redirects=False,
+            timeout=(10, 30),
+            stream=True,
         )
         assert sent_messages == 1
 
@@ -128,6 +134,8 @@ def test_send_messages_with_panelid(panelId):
             json={'text': 'test subject', 'isRegion': True, 'timeEnd': 120000, 'panelId': int(panelId), 'time': 60000},
             verify=True,
             allow_redirects=False,
+            timeout=(10, 30),
+            stream=True,
         )
         assert sent_messages == 1
 
@@ -159,6 +167,8 @@ def test_send_messages_with_bothids():
             json={'text': 'test subject', 'isRegion': True, 'timeEnd': 120000, 'panelId': 42, 'time': 60000, 'dashboardId': 42},
             verify=True,
             allow_redirects=False,
+            timeout=(10, 30),
+            stream=True,
         )
         assert sent_messages == 1
 
@@ -190,6 +200,8 @@ def test_send_messages_with_emptyids():
             json={'text': 'test subject', 'isRegion': True, 'timeEnd': 120000, 'time': 60000},
             verify=True,
             allow_redirects=False,
+            timeout=(10, 30),
+            stream=True,
         )
         assert sent_messages == 1
 
@@ -221,5 +233,7 @@ def test_send_messages_with_tags():
             json={'tags': ['ansible'], 'text': 'test subject', 'isRegion': True, 'timeEnd': 120000, 'time': 60000},
             verify=True,
             allow_redirects=False,
+            timeout=(10, 30),
+            stream=True,
         )
         assert sent_messages == 1

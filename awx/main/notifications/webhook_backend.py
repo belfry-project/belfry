@@ -4,11 +4,13 @@
 import base64
 import json
 import logging
+import time
 from urllib.parse import urlparse
 
 import requests
+from requests.exceptions import RequestException
 
-from awx.main.notifications.base import AWXBaseEmailBackend
+from awx.main.notifications.base import AWXBaseEmailBackend, describe_request_error, request_timeout, send_timeout
 from awx.main.utils import get_awx_http_client_headers
 from awx.main.notifications.custom_notification_base import CustomNotificationBase
 from awx.main.notifications.url_validation import SSRFBlockedError, validate_url
@@ -90,16 +92,34 @@ class WebhookBackend(AWXBaseEmailBackend, CustomNotificationBase):
 
             original_origin = _origin(url)
 
+            # the whole send, redirects included, has one budget; no new request starts after it
+            deadline = time.monotonic() + send_timeout()
+            resp = None
+
             for retries in range(self.MAX_RETRIES):
+                remaining = deadline - time.monotonic()
+                if resp is not None and remaining <= 0:
+                    err = "Error sending webhook notification: the destination did not answer in time"
+                    break
+                if resp is not None:
+                    resp.close()
+
                 # Sometimes we hit redirect URLs. We must account for this. We still extract the redirect URL from the response headers and try again. Max retires == 5
-                resp = chosen_method(
-                    url=url,
-                    auth=auth,
-                    data=data,
-                    headers=headers,
-                    verify=(not self.disable_ssl_verification),
-                    allow_redirects=False,  # override default behaviour for redirects
-                )
+                try:
+                    resp = chosen_method(
+                        url=url,
+                        auth=auth,
+                        data=data,
+                        headers=headers,
+                        verify=(not self.disable_ssl_verification),
+                        allow_redirects=False,  # override default behaviour for redirects
+                        timeout=request_timeout(remaining),
+                        stream=True,  # only the status and the headers are used
+                    )
+                except RequestException as e:
+                    err = f"Error sending webhook notification: {describe_request_error(e)}"
+                    resp = None
+                    break
 
                 # either success or error reached if this conditional fires
                 if resp.status_code not in [301, 307]:
@@ -136,7 +156,7 @@ class WebhookBackend(AWXBaseEmailBackend, CustomNotificationBase):
                 # no break condition in the loop encountered; therefore we have hit the maximum number of retries
                 err = f"Webhook notification max number of retries [{self.MAX_RETRIES}] exceeded. Failed to send webhook notification to {url_log_safe}"
 
-            if resp.status_code >= 400:
+            if resp is not None and resp.status_code >= 400:
                 err = f"Error sending webhook notification: {resp.status_code}"
 
             # log error message
@@ -144,6 +164,10 @@ class WebhookBackend(AWXBaseEmailBackend, CustomNotificationBase):
                 logger.error(err)
                 if not self.fail_silently:
                     raise Exception(err)
+
+            if resp is None:
+                continue
+            resp.close()
 
             # no errors were encountered therefore we successfully sent off the notification webhook
             if resp.status_code in range(200, 299):

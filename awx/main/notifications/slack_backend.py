@@ -8,7 +8,7 @@ from slack_sdk.errors import SlackApiError
 from django.utils.encoding import smart_str
 from django.utils.translation import gettext_lazy as _
 
-from awx.main.notifications.base import AWXBaseEmailBackend
+from awx.main.notifications.base import AWXBaseEmailBackend, send_timeout
 from awx.main.notifications.custom_notification_base import CustomNotificationBase
 
 logger = logging.getLogger('awx.main.notifications.slack_backend')
@@ -28,7 +28,7 @@ class SlackBackend(AWXBaseEmailBackend, CustomNotificationBase):
             self.color = hex_color
 
     def send_messages(self, messages):
-        client = WebClient(self.token)
+        client = WebClient(self.token, timeout=int(send_timeout()))
         sent_messages = 0
         for m in messages:
             try:
@@ -39,7 +39,7 @@ class SlackBackend(AWXBaseEmailBackend, CustomNotificationBase):
                     channel = r
                     thread = None
                     if ',' in r:
-                        channel, thread = r.split(',')
+                        channel, thread = r.split(',', 1)
                     if self.color:
                         response = client.chat_postMessage(
                             channel=channel, thread_ts=thread, as_user=True, attachments=[{"color": self.color, "text": m.subject}]

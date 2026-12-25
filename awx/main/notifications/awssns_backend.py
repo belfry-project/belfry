@@ -4,9 +4,10 @@ import json
 import logging
 
 import boto3
+from botocore.config import Config
 from botocore.exceptions import ClientError
 
-from awx.main.notifications.base import AWXBaseEmailBackend
+from awx.main.notifications.base import AWXBaseEmailBackend, send_timeout
 from awx.main.notifications.custom_notification_base import CustomNotificationBase
 
 logger = logging.getLogger('awx.main.notifications.awssns_backend')
@@ -29,7 +30,11 @@ class AWSSNSBackend(AWXBaseEmailBackend, CustomNotificationBase):
 
     def __init__(self, aws_region, aws_access_key_id, aws_secret_access_key, aws_session_token, fail_silently=False, **kwargs):
         session = boto3.session.Session()
-        client_config = {"service_name": 'sns'}
+        # botocore waits 60 seconds to connect and 60 to read, and tries up to 5 times by default
+        client_config = {
+            "service_name": 'sns',
+            "config": Config(connect_timeout=send_timeout(), read_timeout=send_timeout(), retries={'mode': 'standard', 'total_max_attempts': 2}),
+        }
         if aws_region:
             client_config["region_name"] = aws_region
         if aws_secret_access_key:
