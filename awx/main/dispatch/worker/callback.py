@@ -75,7 +75,7 @@ class CallbackBrokerWorker:
     ansible-runner display callback plugin.
     """
 
-    MAX_RETRIES = 2
+    MAX_RETRIES = 2  # for errors that are not a database error
     INDIVIDUAL_EVENT_RETRIES = 3
     total = 0
     last_event = ''
@@ -329,17 +329,27 @@ class CallbackBrokerWorker:
                 self.buff.setdefault(cls, []).append(event)
 
             retries = 0
-            while retries <= self.MAX_RETRIES:
+            other_retries = 0
+            deadline = time.monotonic() + settings.JOB_EVENT_DB_OUTAGE_TOLERANCE
+            while True:
                 try:
                     self.flush(force=flush)
                     break
                 except Exception as exc:
-                    # Aside form bugs, exceptions here are assumed to be due to database flake
-                    if retries >= self.MAX_RETRIES:
-                        logger.exception('Worker could not re-establish database connectivity, giving up on one or more events.')
+                    # A database error: the events stay in the buffer and are tried again every few seconds, until the database
+                    # is back or the tolerance has passed. Anything else is most likely a bug and is not retried for long.
+                    if isinstance(exc, (db.DatabaseError, db.InterfaceError)):
+                        give_up = time.monotonic() >= deadline
+                        delay = min(5 * (retries + 1), 30)
+                    else:
+                        give_up = other_retries >= self.MAX_RETRIES
+                        delay = 60 * other_retries
+                        other_retries += 1
+                    if give_up:
+                        events_lost = sum(len(events) for events in self.buff.values())
+                        logger.exception(f'Worker could not re-establish database connectivity, giving up on {events_lost} events.')
                         self.buff = {}
                         return
-                    delay = 60 * retries
                     logger.warning(f'Database Error Flushing Job Events, retry #{retries + 1} in {delay} seconds: {str(exc)}')
                     django_connection.close()
                     time.sleep(delay)

@@ -65,6 +65,7 @@ from awx.main.models import (
     build_safe_env,
 )
 from awx.main.tasks.callback import (
+    DATABASE_UNAVAILABLE_AT_END,
     RunnerCallback,
     RunnerCallbackForAdHocCommand,
     RunnerCallbackForInventoryUpdate,
@@ -879,6 +880,11 @@ class BaseTask(object):
             self.runner_callback.delay_update(job_explanation=str(exc), result_traceback=str(exc))
         except ReceptorNodeNotFound as exc:
             self.runner_callback.delay_update(job_explanation=str(exc))
+        except (DatabaseError, InterfaceError):
+            # What the run still needed from the database is unknown, so the job is saved as error, never as successful,
+            # and says why.
+            self.runner_callback.delay_update(job_explanation=DATABASE_UNAVAILABLE_AT_END, result_traceback=traceback.format_exc())
+            logger.exception('%s The database was not available while running task', self.instance.log_format)
         except Exception:
             # this could catch programming or file system errors
             self.runner_callback.delay_update(result_traceback=traceback.format_exc())
