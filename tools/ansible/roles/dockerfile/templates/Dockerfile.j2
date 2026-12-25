@@ -13,7 +13,7 @@
 {% set dnf_makecache = "for i in 1 2 3 4 5; do dnf -y makecache --enablerepo=crb && break; if [ $i -eq 2 ]; then " ~ dnf_origin ~ "; fi; dnf clean all; sleep 15; done" %}
 {% if not headless|bool %}
 # UI_next build contaienr
-FROM quay.io/almalinuxorg/almalinux:10 AS ui-builder
+FROM quay.io/almalinuxorg/almalinux:10@sha256:498b0b31dab82c3be22ac50efb8bf865adce85576495da20de8cedc48b29eec6 AS ui-builder
 USER root
 # EL 10 has no module streams: Node.js versions are separate packages
 # (nodejs24, nodejs24-npm) whose commands carry the version (node-24, npm-24)
@@ -27,7 +27,7 @@ RUN make ui
 {% endif %}
 
 # Build container
-FROM quay.io/almalinuxorg/almalinux:10 AS builder
+FROM quay.io/almalinuxorg/almalinux:10@sha256:498b0b31dab82c3be22ac50efb8bf865adce85576495da20de8cedc48b29eec6 AS builder
 
 ENV LANG=en_US.UTF-8
 ENV LANGUAGE=en_US:en
@@ -78,7 +78,7 @@ RUN dnf -y update && dnf install -y 'dnf-command(config-manager)' && \
 RUN mkdir -p ~/.ssh && chmod 0700 ~/.ssh
 RUN ssh-keyscan github.com > ~/.ssh/known_hosts
 
-RUN pip3.14 install -vv build
+RUN pip3.14 install -vv build==1.6.1
 
 {% if image_architecture == 'ppc64le'  %}
     RUN dnf -y update && dnf install -y wget && \
@@ -128,7 +128,7 @@ RUN AWX_MODE=defaults \
 
 
 # Final container(s)
-FROM quay.io/almalinuxorg/almalinux:10
+FROM quay.io/almalinuxorg/almalinux:10@sha256:498b0b31dab82c3be22ac50efb8bf865adce85576495da20de8cedc48b29eec6
 
 ENV LANG=en_US.UTF-8
 ENV LANGUAGE=en_US:en
@@ -170,7 +170,7 @@ RUN dnf -y update && dnf install -y 'dnf-command(config-manager)' && \
     xmlsec1-openssl && \
     dnf -y clean all
 
-RUN pip3.14 install -vv virtualenv supervisor dumb-init build
+RUN pip3.14 install -vv virtualenv==21.19.0 supervisor==4.3.0 dumb-init==1.2.5.post1 build==1.6.1
 
 RUN rm -rf /root/.cache && rm -rf /tmp/*
 
@@ -203,7 +203,7 @@ RUN dnf -y install nodejs{{ nodejs_version }} nodejs{{ nodejs_version }}-npm && 
     unzip
 
 RUN pip3.14 install -vv git+https://github.com/coderanger/supervisor-stdout.git@973ba19967cdaf46d9c1634d1675fc65b9574f6e
-RUN pip3.14 install -vv 'ruff~=0.16.0' setuptools-scm build
+RUN pip3.14 install -vv 'ruff~=0.16.0' setuptools-scm==9.2.2 build==1.6.1
 
 # This package randomly fails to download.
 # It is nice to have in the dev env, but not necessary.

@@ -19,6 +19,16 @@
         "(?<depName>ghcr\\.io/belfry-project/receptor):(?<currentValue>v[0-9.]+-belfry\\.[0-9]+)@(?<currentDigest>sha256:[a-f0-9]{64})"
       ],
       "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "Python build tools pinned with == on the pip install lines of the image build and the release workflow",
+      "managerFilePatterns": ["/^tools/ansible/roles/dockerfile/templates/Dockerfile\\.j2$/", "/^\\.github/workflows/release\\.yml$/"],
+      "matchStrings": [
+        "(?<depName>\\b(?:virtualenv|supervisor|dumb-init|build|setuptools-scm|ansible-core))==(?<currentValue>[0-9][A-Za-z0-9.+!-]*)"
+      ],
+      "matchStringsStrategy": "any",
+      "datasourceTemplate": "pypi"
     }
   ],
   "packageRules": [

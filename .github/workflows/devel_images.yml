@@ -40,21 +40,52 @@ jobs:
           - image-name: awx
             make-target: awx-kube-buildx
     steps:
+      # These images go into the repositories that also hold the releases
+      # (ghcr.io/belfry-project/belfry:<version> and :latest) and get a build
+      # provenance attestation, so a branch must never be able to write a
+      # release tag. Published tags: main, feature_* and branch-<name> for
+      # manual runs of other branches. Runs on tags are refused.
+      - name: Determine the image tag
+        id: ref
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "${REF_TYPE}" != branch ]; then
+            echo "::error::Development images are only built from branches, not from ${REF_TYPE} ${REF_NAME}"
+            exit 1
+          fi
+          case "${REF_NAME}" in
+            main) tag=main ;;
+            feature_*) tag="${REF_NAME}" ;;
+            *) tag="branch-${REF_NAME}" ;;
+          esac
+          tag="${tag//\//-}"
+          case "${tag}" in
+            main | feature_* | branch-*) ;;
+            *) echo "::error::Refusing to publish the tag ${tag}"; exit 1 ;;
+          esac
+          if ! [[ "${tag}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,100}$ ]]; then
+            echo "::error::${tag} is not usable as an image tag"
+            exit 1
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           show-progress: false
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - name: Set GITHUB_ENV variables
         run: |
           echo "DEV_DOCKER_TAG_BASE=ghcr.io/${OWNER,,}" >> $GITHUB_ENV
-          echo "COMPOSE_TAG=${GITHUB_REF##*/}-${{ matrix.arch.suffix }}" >> $GITHUB_ENV
+          echo "COMPOSE_TAG=${IMAGE_TAG}-${{ matrix.arch.suffix }}" >> $GITHUB_ENV
           echo "PLATFORMS=${{ matrix.arch.platform }}" >> $GITHUB_ENV
         env:
           OWNER: '${{ github.repository_owner }}'
+          IMAGE_TAG: ${{ steps.ref.outputs.tag }}
 
       - uses: ./.github/actions/setup-python
 
@@ -63,7 +94,7 @@ jobs:
           echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u ${{ github.actor }} --password-stdin
 
       - name: Setup node and npm for the new UI build
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: .nvmrc
         if: matrix.build-targets.image-name == 'awx'
@@ -94,7 +125,38 @@ jobs:
       matrix:
         image-suffix: ['', '_devel', '_kube_devel']
     steps:
-      - uses: docker/setup-buildx-action@v3
+      # These images go into the repositories that also hold the releases
+      # (ghcr.io/belfry-project/belfry:<version> and :latest) and get a build
+      # provenance attestation, so a branch must never be able to write a
+      # release tag. Published tags: main, feature_* and branch-<name> for
+      # manual runs of other branches. Runs on tags are refused.
+      - name: Determine the image tag
+        id: ref
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          if [ "${REF_TYPE}" != branch ]; then
+            echo "::error::Development images are only built from branches, not from ${REF_TYPE} ${REF_NAME}"
+            exit 1
+          fi
+          case "${REF_NAME}" in
+            main) tag=main ;;
+            feature_*) tag="${REF_NAME}" ;;
+            *) tag="branch-${REF_NAME}" ;;
+          esac
+          tag="${tag//\//-}"
+          case "${tag}" in
+            main | feature_* | branch-*) ;;
+            *) echo "::error::Refusing to publish the tag ${tag}"; exit 1 ;;
+          esac
+          if ! [[ "${tag}" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,100}$ ]]; then
+            echo "::error::${tag} is not usable as an image tag"
+            exit 1
+          fi
+          echo "tag=${tag}" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - name: Log in to registry
         run: |
@@ -105,9 +167,10 @@ jobs:
         env:
           OWNER: '${{ github.repository_owner }}'
           REPO: '${{ github.event.repository.name }}'
+          TAG: ${{ steps.ref.outputs.tag }}
         run: |
           image="ghcr.io/${OWNER,,}/${REPO}${{ matrix.image-suffix }}"
-          tag="${GITHUB_REF##*/}"
+          tag="${TAG}"
           echo "image=${image}" >> "$GITHUB_OUTPUT"
           echo "tag=${tag}" >> "$GITHUB_OUTPUT"
           docker buildx imagetools create \
@@ -123,9 +186,10 @@ jobs:
           echo "digest=${digest}" >> "$GITHUB_OUTPUT"
 
       # Signed statement of which repository, commit and workflow built the image.
-      # Verify with: gh attestation verify oci://<image> --owner belfry-project
+      # A development build is not a release: do not use it to verify a release.
+      # Verify releases as described on the site (verify-images).
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v4
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
           subject-name: ${{ steps.tags.outputs.image }}
           subject-digest: ${{ steps.digest.outputs.digest }}
@@ -135,7 +199,7 @@ jobs:
       # the 16 MB limit for attestations, so only the belfry image gets one.
       - name: Generate SBOM
         if: matrix.image-suffix == ''
-        uses: anchore/sbom-action@v0
+        uses: anchore/sbom-action@e22c389904149dbc22b58101806040fa8d37a610 # v0.24.0
         with:
           image: ${{ steps.tags.outputs.image }}@${{ steps.digest.outputs.digest }}
           format: spdx-json
@@ -144,7 +208,7 @@ jobs:
 
       - name: Attest SBOM
         if: matrix.image-suffix == ''
-        uses: actions/attest-sbom@v4
+        uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
         with:
           subject-name: ${{ steps.tags.outputs.image }}
           subject-digest: ${{ steps.digest.outputs.digest }}
