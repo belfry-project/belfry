@@ -104,6 +104,7 @@ from awx.main.utils import (
     ignore_inventory_computed_fields,
 )
 from awx.main.utils.encryption import encrypt_value
+from awx.main.utils.external_credentials import RESERVED_METADATA_KEYS, check_ambient_identity, prepare_test_inputs
 from awx.main.utils.api_tokens import record_token_activity
 from awx.main.utils.filters import SmartFilter
 from awx.main.utils.plugins import compute_cloud_inventory_sources
@@ -1765,9 +1766,10 @@ class OIDCCredentialTestMixin:
 
         return {'details': {'sent_jwt_payload': self._decode_jwt_payload_for_display(jwt_token)}}
 
-    def _call_backend_with_error_handling(self, plugin, backend_kwargs, response_body):
+    def _call_backend_with_error_handling(self, plugin, backend_kwargs, response_body, namespace=None):
         """Call credential backend and handle errors."""
         try:
+            check_ambient_identity(namespace, backend_kwargs)
             with set_environ(**settings.AWX_TASK_ENV):
                 plugin.backend(**backend_kwargs)
                 return Response(response_body, status=status.HTTP_202_ACCEPTED)
@@ -1841,13 +1843,12 @@ class CredentialExternalTest(OIDCCredentialTestMixin, SubDetailAPIView):
         obj = self.get_object()
         if obj.credential_type.kind != 'external':
             raise ParseError(_('Credential is not testable.'))
-        backend_kwargs = {}
-        for field_name, value in obj.inputs.items():
-            backend_kwargs[field_name] = obj.get_input(field_name)
-        for field_name, value in request.data.get('inputs', {}).items():
-            if value != '$encrypted$':
-                backend_kwargs[field_name] = value
-        backend_kwargs.update(request.data.get('metadata', {}))
+        backend_kwargs = prepare_test_inputs(
+            obj,
+            request.data.get('inputs', {}),
+            request.data.get('metadata', {}),
+            can_change=request.user.can_access(models.Credential, 'change', obj, None),
+        )
 
         # Handle OIDC workload identity token generation if enabled
         response_body = {}
@@ -1863,7 +1864,7 @@ class CredentialExternalTest(OIDCCredentialTestMixin, SubDetailAPIView):
                 response_body['details'] = {'error_message': error_message}
                 return Response(response_body, status=status.HTTP_400_BAD_REQUEST)
 
-        return self._call_backend_with_error_handling(obj.credential_type.plugin, backend_kwargs, response_body)
+        return self._call_backend_with_error_handling(obj.credential_type.plugin, backend_kwargs, response_body, obj.credential_type.namespace)
 
 
 class CredentialInputSourceDetail(RetrieveUpdateDestroyAPIView):
@@ -1911,7 +1912,15 @@ class CredentialTypeExternalTest(OIDCCredentialTestMixin, SubDetailAPIView):
         if obj.kind != 'external':
             raise ParseError(_('Credential type is not testable.'))
         backend_kwargs = request.data.get('inputs', {})
-        backend_kwargs.update(request.data.get('metadata', {}))
+        metadata = request.data.get('metadata', {})
+        if not isinstance(backend_kwargs, dict) or not isinstance(metadata, dict):
+            raise ParseError(_('The inputs and metadata must be objects.'))
+        # Metadata may only set the metadata fields of the plugin, never an input field.
+        allowed_metadata = {field['id'] for field in obj.inputs.get('metadata', [])} | set(RESERVED_METADATA_KEYS)
+        unknown_metadata = sorted(str(key) for key in metadata if key not in allowed_metadata or key in backend_kwargs)
+        if unknown_metadata:
+            raise ParseError(_('Unknown metadata field: %(names)s.') % {'names': ', '.join(unknown_metadata)})
+        backend_kwargs = {**backend_kwargs, **metadata}
 
         # Handle OIDC workload identity token generation if enabled
         response_body = {}
@@ -1927,7 +1936,7 @@ class CredentialTypeExternalTest(OIDCCredentialTestMixin, SubDetailAPIView):
                 response_body['details'] = {'error_message': error_message}
                 return Response(response_body, status=status.HTTP_400_BAD_REQUEST)
 
-        return self._call_backend_with_error_handling(obj.plugin, backend_kwargs, response_body)
+        return self._call_backend_with_error_handling(obj.plugin, backend_kwargs, response_body, obj.namespace)
 
 
 class HostRelatedSearchMixin(object):
