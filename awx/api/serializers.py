@@ -128,7 +128,7 @@ from awx.main.utils.filters import SmartFilter
 from awx.main.utils import fact_search
 from awx.main.utils.plugins import load_combined_inventory_source_options
 from awx.main.constants import CENSOR_VALUE
-from awx.main.utils.api_tokens import record_token_activity
+from awx.main.utils.api_tokens import authentication_kind, record_token_activity
 from awx.main.utils.named_url_graph import reset_counters
 from awx.main.utils.inventory_vars import update_group_variables
 from awx.main.scheduler.task_manager_models import TaskManagerModels
@@ -1500,7 +1500,7 @@ class OAuth2TokenSerializer(BaseSerializer):
             raise PermissionDenied(str(e))
         # The model replaced the token by its hash when it saved. Keep the plain value on the object for this response only.
         obj._plain_token = plain
-        record_token_activity('create', obj, actor=self.context['request'].user)
+        record_token_activity('create', obj, actor=self.context['request'].user, authenticated_with=authentication_kind(self.context['request']))
         return obj
 
     def update(self, instance, validated_data):

@@ -21,7 +21,17 @@ def delete_expired_tokens(grace=EXPIRED_TOKEN_GRACE):
     return removed
 
 
-def record_token_activity(operation, token, actor=None, changes=None):
+def authentication_kind(request):
+    """How the request was authenticated: session, basic, token (or the name of another class)."""
+    authenticator = getattr(request, 'successful_authenticator', None)
+    name = type(authenticator).__name__.lower() if authenticator is not None else ''
+    for kind, words in (('session', ('session',)), ('basic', ('basic',)), ('token', ('oauth', 'bearer', 'token'))):
+        if any(word in name for word in words):
+            return kind
+    return name or None
+
+
+def record_token_activity(operation, token, actor=None, changes=None, authenticated_with=None):
     """
     Audit trail: write an activity stream entry for an API token that was created, changed or revoked.
 
@@ -46,6 +56,8 @@ def record_token_activity(operation, token, actor=None, changes=None):
     }
     if changes:
         data['changes'] = changes
+    if authenticated_with:
+        data['authenticated_with'] = authenticated_with
     entry = ActivityStream(operation=operation, object1='o_auth2_access_token', changes=json.dumps(data), actor=actor if getattr(actor, 'pk', None) else None)
     entry.save()
     if token.user_id:
