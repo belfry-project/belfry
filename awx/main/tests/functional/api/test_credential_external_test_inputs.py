@@ -163,6 +163,7 @@ class TestAmbientIdentity:
             assert isrc.get_input_value() == 'secret'
 
 
+@pytest.mark.django_db
 class TestCheckAmbientIdentity:
     def test_other_authentication_is_not_ambient(self):
         for kwargs in (
@@ -248,6 +249,7 @@ class _Recorder:
             s.server_close()
 
 
+@pytest.mark.django_db
 def test_ambient_lookup_does_not_follow_a_redirect_to_another_origin():
     import requests
 
@@ -283,3 +285,16 @@ def test_list_ambient_credentials_command(vault_type, organization):
     text = out.getvalue()
     assert 'uses-k8s' in text and 'https://v.example.com:8200' in text and 'not allowed' in text
     assert 'uses-token' not in text and 'secret-value-1' not in text
+
+
+@pytest.mark.django_db
+def test_error_body_of_the_server_is_not_returned(post, admin, vault_credential, backend):
+    import requests
+
+    response = requests.Response()
+    response.status_code = 403
+    response._content = b'{"errors": ["internal-secret-hostname refused"]}'
+    backend.side_effect = requests.exceptions.HTTPError('403 Client Error', response=response)
+    r = post(endpoint(vault_credential), {'metadata': {'secret_path': 'p'}}, admin)
+    assert r.status_code == 400
+    assert '403' in r.data['detail'] and 'internal-secret-hostname' not in str(r.data)
