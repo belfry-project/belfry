@@ -84,8 +84,25 @@ def test_launch_permission_denied(post, project, inventory, machine_credential, 
         inventory.use_role.members.remove(launcher)
     elif missing == 'credential':
         machine_credential.use_role.members.remove(launcher)
-    post(url(project), data, launcher, expect=403)
+    # an object the user cannot read is answered like one that does not exist (400); the project itself is checked first (403)
+    post(url(project), data, launcher, expect=403 if missing == 'project' else 400)
     assert not Job.objects.exists()
+
+
+@pytest.mark.django_db
+def test_launch_readable_without_use_is_forbidden(post, project, inventory, machine_credential, launcher):
+    inventory.use_role.members.remove(launcher)
+    inventory.read_role.members.add(launcher)
+    post(url(project), payload(inventory, machine_credential), launcher, expect=403)
+    assert not Job.objects.exists()
+
+
+@pytest.mark.django_db
+def test_launch_unreadable_and_missing_ids_look_the_same(post, project, inventory, machine_credential, launcher):
+    inventory.use_role.members.remove(launcher)
+    unreadable = post(url(project), payload(inventory, machine_credential), launcher, expect=400).data
+    missing = post(url(project), dict(payload(inventory, machine_credential), inventory=999999), launcher, expect=400).data
+    assert str(unreadable['inventory'][0]).replace(str(inventory.pk), 'N') == str(missing['inventory'][0]).replace('999999', 'N')
 
 
 @pytest.mark.django_db

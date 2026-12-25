@@ -2693,7 +2693,9 @@ class UnifiedJobAccess(BaseAccess):
         return self.model.objects.filter(
             Q(unified_job_template_id__in=UnifiedJobTemplate.access_ids_qs(self.user, 'view'))
             # Belfry: jobs without a job template (direct playbook launches) are visible to whoever launched them, as long as they can read the project
-            | Q(pk__in=Job.objects.filter(job_template__isnull=True, created_by=self.user, project_id__in=Project.access_ids_qs(self.user, 'view')).values('pk'))
+            | Q(
+                pk__in=Job.objects.filter(job_template__isnull=True, created_by=self.user, project_id__in=Project.access_ids_qs(self.user, 'view')).values('pk')
+            )
             | Q(
                 pk__in=InventoryUpdate.objects.filter(
                     inventory_source__inventory__id__in=inv_pk_qs,
