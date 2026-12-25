@@ -245,3 +245,14 @@ def test_create_job_template_only_for_direct_runs(post, get, job_template, admin
     # a user who cannot see the job cannot save it
     direct = post(url(project), payload(inventory, machine_credential), launcher, expect=201).data['job']
     post(reverse('api:job_create_job_template', kwargs={'pk': direct}), {'name': 'x'}, alice, expect=403)
+
+
+@pytest.mark.django_db
+def test_creator_loses_access_to_direct_runs_when_project_role_is_removed(post, get, project, inventory, machine_credential, launcher):
+    r = post(url(project), payload(inventory, machine_credential), launcher, expect=201)
+    job_id = r.data['job']
+    assert job_id in [j['id'] for j in get(reverse('api:job_list'), launcher, expect=200).data['results']]
+    project.use_role.members.remove(launcher)
+    assert job_id not in [j['id'] for j in get(reverse('api:job_list'), launcher, expect=200).data['results']]
+    assert job_id not in [j['id'] for j in get(reverse('api:unified_job_list'), launcher, expect=200).data['results']]
+    get(reverse('api:job_detail', kwargs={'pk': job_id}), launcher, expect=403)
