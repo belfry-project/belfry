@@ -17,13 +17,19 @@ def _fernet(secret_key):
 
 
 def reencrypt_authenticators(old_key, new_key):
-    old, new = _fernet(old_key), _fernet(new_key)
+    """Re-encrypt the secrets of all login methods. Returns the names of the login methods that were skipped.
 
-    for pk, type_, configuration in list(Authenticator.objects.values_list('pk', 'type', 'configuration')):
+    A login method is skipped when its plugin can't be imported: without the plugin it is not known which fields hold a secret.
+    """
+    old, new = _fernet(old_key), _fernet(new_key)
+    skipped = []
+
+    for pk, name, type_, configuration in list(Authenticator.objects.values_list('pk', 'name', 'type', 'configuration')):
         try:
             fields = get_authenticator_plugin(type_).configuration_encrypted_fields
         except ImportError:
-            fields = []
+            skipped.append(name)
+            continue
         changed = False
         for field in fields:
             if configuration.get(field):
@@ -35,3 +41,5 @@ def reencrypt_authenticators(old_key, new_key):
     for pk, extra_data in list(AuthenticatorUser.objects.values_list('pk', 'extra_data')):
         if isinstance(extra_data, str) and old.is_encrypted_string(extra_data)[0]:
             AuthenticatorUser.objects.filter(pk=pk).update(extra_data=new.encrypt_string(old.decrypt_string(extra_data)))
+
+    return skipped

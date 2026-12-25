@@ -10,7 +10,7 @@ import pytest
 from awx.main import models
 from awx.conf.models import Setting
 from awx.main.management.commands import regenerate_secret_key
-from awx.main.utils.encryption import encrypt_field, decrypt_field, encrypt_value
+from awx.main.utils.encryption import encrypt_field, decrypt_field, encrypt_value, decrypt_value, get_encryption_key
 
 PREFIX = '$encrypted$UTF8$AESCBC$'
 
@@ -171,3 +171,43 @@ class TestKeyRegeneration:
         os.environ['TOWER_SECRET_KEY'] = custom_key
         new_key = call_command('regenerate_secret_key')
         assert custom_key != new_key
+
+
+@pytest.mark.django_db
+class TestArchivedOAuth2Applications:
+    """The migration that removed the OAuth 2 applications of AWX keeps them, with the client secret still encrypted."""
+
+    TABLE = 'legacy_auth_oauth2application'
+
+    def _archive(self, rows):
+        from django.db import connection
+
+        with connection.cursor() as cursor:
+            cursor.execute(f'CREATE TABLE {self.TABLE} (id integer PRIMARY KEY, client_id varchar(100), client_secret varchar(1024))')
+            for pk, secret in rows:
+                cursor.execute(f'INSERT INTO {self.TABLE} VALUES (%s, %s, %s)', [pk, f'client-{pk}', secret])
+
+    def _secrets(self):
+        from django.db import connection
+
+        with connection.cursor() as cursor:
+            cursor.execute(f'SELECT id, client_secret FROM {self.TABLE} ORDER BY id')
+            return dict(cursor.fetchall())
+
+    def test_client_secret_is_reencrypted(self):
+        old_key = settings.SECRET_KEY
+        old_secret = encrypt_value('app-secret', pk=None, secret_key=old_key)
+        self._archive([(1, old_secret), (2, ''), (3, 'not-encrypted')])
+
+        new_key = call_command('regenerate_secret_key')
+
+        secrets = self._secrets()
+        assert secrets[1] != old_secret
+        assert decrypt_value(get_encryption_key('value', None, secret_key=new_key), secrets[1]) == 'app-secret'
+        with pytest.raises(InvalidToken):
+            decrypt_value(get_encryption_key('value', None, secret_key=old_key), secrets[1])
+        # rows without an encrypted secret are left as they are
+        assert secrets[2] == '' and secrets[3] == 'not-encrypted'
+
+    def test_without_archive_table(self):
+        call_command('regenerate_secret_key')

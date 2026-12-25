@@ -53,3 +53,20 @@ def test_regenerate_secret_key_reencrypts_the_saml_private_key(make_saml_authent
     assert _fernet(new).decrypt_string(raw) == key.decode()
     with pytest.raises(InvalidToken):
         _fernet(old).decrypt_string(raw)
+
+
+def test_regenerate_secret_key_warns_about_login_methods_without_plugin(make_authenticator, settings):
+    from io import StringIO
+
+    good = make_authenticator()
+    broken = make_authenticator(name='gone-plugin', enabled=False)
+    # saving validates the type, so the plugin is made unavailable afterwards (for example by a removed plugin)
+    Authenticator.objects.filter(pk=broken.pk).update(type='awx.external_auth.plugins.does_not_exist', configuration={'SECRET': 'x'})
+    out, err = StringIO(), StringIO()
+    new = call_command('regenerate_secret_key', stdout=out, stderr=err)
+
+    assert 'gone-plugin' in err.getvalue() and good.name not in err.getvalue()
+    # the login method that can be handled is still re-encrypted, the other one is left alone
+    raw = Authenticator.objects.filter(pk=good.pk).values_list('configuration', flat=True).get()['SECRET']
+    assert _fernet(new).decrypt_string(raw) == 's3cret'
+    assert Authenticator.objects.filter(pk=broken.pk).values_list('configuration', flat=True).get() == {'SECRET': 'x'}
