@@ -931,6 +931,13 @@ class InventoryAccess(BaseAccess):
     def can_run_ad_hoc_commands(self, obj):
         return self.user in obj.adhoc_role
 
+    @check_superuser
+    def can_copy_related(self, obj):
+        # The copy keeps the instance groups; attaching one by hand needs the use role on it.
+        if getattr(obj, 'id', False) and any(self.user not in group.use_role for group in obj.instance_groups.all()):
+            raise PermissionDenied(_('Insufficient access to Inventory instance groups.'))
+        return True
+
     def can_attach(self, obj, sub_obj, relationship, *args, **kwargs):
         if relationship == "instance_groups":
             if self.user in sub_obj.use_role and self.user in obj.admin_role:
@@ -1646,6 +1653,9 @@ class JobTemplateAccess(NotificationAttachMixin, UnifiedCredentialsMixin, BaseAc
         user_can_copy = reduce(lambda prev, cred: prev and self.user in cred.use_role, credential_manager.all(), True)
         if not user_can_copy:
             raise PermissionDenied(_('Insufficient access to Job Template credentials.'))
+        # The copy keeps the instance groups; attaching one by hand needs the use role on it.
+        if getattr(obj, 'id', False) and any(self.user not in group.use_role for group in obj.instance_groups.all()):
+            raise PermissionDenied(_('Insufficient access to Job Template instance groups.'))
         return user_can_copy
 
     def can_start(self, obj, validate_license=True):
