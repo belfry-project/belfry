@@ -114,6 +114,8 @@ class SamlResponseRejected(InvalidIdentityToken):
 
 
 class NoStableIdentifier(ProviderMisconfigured):
+    # A subclass of ProviderMisconfigured for code that catches that; its own code lets the UI say what to change.
+    code = 'no_stable_identifier'
     default_message = _(
         'The identity provider did not send a stable user identifier: a persistent NameID, or the attribute configured as user id, is required.'
     )
