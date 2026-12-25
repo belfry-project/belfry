@@ -83,6 +83,7 @@ __all__ = [
     'check_user_access',
     'check_user_access_with_errors',
     'consumer_access',
+    'CONSUMER_GLOBAL_GROUPS',
 ]
 
 logger = logging.getLogger('awx.main.access')
@@ -205,8 +206,20 @@ def consumer_access(group_name):
     consumer_access returns the proper Access class based on group_name
     for a channels consumer.
     """
-    class_map = {'job_events': JobAccess, 'workflow_events': WorkflowJobAccess, 'ad_hoc_command_events': AdHocCommandAccess}
+    class_map = {
+        'job_events': JobAccess,
+        'workflow_events': WorkflowJobAccess,
+        'ad_hoc_command_events': AdHocCommandAccess,
+        'project_update_events': ProjectUpdateAccess,
+        'inventory_update_events': InventoryUpdateAccess,
+        'system_job_events': SystemJobAccess,
+    }
     return class_map.get(group_name)
+
+
+# Groups without an object behind them: status messages that carry only ids, states and finish times of jobs.
+# Every other group name has to map to an access class above.
+CONSUMER_GLOBAL_GROUPS = ('jobs', 'schedules', 'inventories', 'control')
 
 
 class BaseAccess(object):

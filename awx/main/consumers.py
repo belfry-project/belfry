@@ -162,11 +162,13 @@ class EventConsumer(AsyncJsonWebsocketConsumer):
         # Therefore, get the "real" User objects from the database before
         # calling the access permission methods
         user_access.user = User.objects.get(id=user_access.user.id)
-        res = user_access.get_queryset().filter(pk=oid).exists()
-        return res
+        try:
+            return user_access.get_queryset().filter(pk=oid).exists()
+        except (ValueError, TypeError):
+            return False
 
     async def receive_json(self, data):
-        from awx.main.access import consumer_access
+        from awx.main.access import consumer_access, CONSUMER_GLOBAL_GROUPS
 
         user = self.scope['user']
         xrftoken = data.get('xrftoken')
@@ -184,6 +186,9 @@ class EventConsumer(AsyncJsonWebsocketConsumer):
                     for oid in v:
                         name = '{}-{}'.format(group_name, oid)
                         access_cls = consumer_access(group_name)
+                        if access_cls is None and group_name not in CONSUMER_GLOBAL_GROUPS:
+                            await self.send_json({"error": "access denied to channel {0}".format(group_name)})
+                            continue
                         if access_cls is not None:
                             user_access = access_cls(user)
                             if not await self.user_can_see_object_id(user_access, oid):
