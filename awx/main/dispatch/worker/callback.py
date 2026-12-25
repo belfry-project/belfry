@@ -30,6 +30,26 @@ import awx.main.analytics.subsystem_metrics as s_metrics
 logger = logging.getLogger('awx.main.commands.run_callback_receiver')
 
 
+def retry_while_database_unavailable(func):
+    """Call func, and call it again every few seconds while the database can not be reached, for at most JOB_EVENT_DB_OUTAGE_TOLERANCE seconds.
+
+    Only for a lost or refused connection. Any other error, also one of the database, is raised at once.
+    """
+    deadline = time.monotonic() + settings.JOB_EVENT_DB_OUTAGE_TOLERANCE
+    retries = 0
+    while True:
+        try:
+            return func()
+        except (db.OperationalError, db.InterfaceError) as exc:
+            if time.monotonic() >= deadline:
+                raise
+            retries += 1
+            delay = min(5 * retries, 30)
+            logger.warning(f'Database not available while processing job events, retry #{retries} in {delay} seconds: {exc}')
+            django_connection.close()
+            time.sleep(delay)
+
+
 def job_stats_wrapup(job_identifier, event=None):
     """Fill in the unified job host_status_counts, fire off notifications if needed"""
     try:
@@ -39,11 +59,16 @@ def job_stats_wrapup(job_identifier, event=None):
         if event:
             host_status_counts = event.get_host_status_counts()
 
-        # Update host_status_counts while holding the row lock
-        with transaction.atomic():
-            uj = UnifiedJob.objects.select_for_update().get(pk=job_identifier)
-            uj.host_status_counts = host_status_counts
-            uj.save(update_fields=['host_status_counts'])
+        def save_host_status_counts():
+            # Update host_status_counts while holding the row lock
+            with transaction.atomic():
+                uj = UnifiedJob.objects.select_for_update().get(pk=job_identifier)
+                uj.host_status_counts = host_status_counts
+                uj.save(update_fields=['host_status_counts'])
+            return uj
+
+        # Without this the job never counts as finished with its events
+        uj = retry_while_database_unavailable(save_host_status_counts)
 
         uj.log_lifecycle("stats_wrapup_finished")
 
@@ -318,7 +343,16 @@ class CallbackBrokerWorker:
 
                 skip_websocket_message = body.pop('skip_websocket_message', False)
 
-                event = cls.create_from_data(**body)
+                if notification_trigger_event:
+                    # The stats event writes the host summaries when it is created. When the database is not available at that moment,
+                    # try again: all of it or nothing, so that a second try does not find half of the first one.
+                    def create_stats_event():
+                        with transaction.atomic():
+                            return cls.create_from_data(**body)
+
+                    event = retry_while_database_unavailable(create_stats_event)
+                else:
+                    event = cls.create_from_data(**body)
 
                 if skip_websocket_message:  # if this event sends websocket messages, fire them off on flush
                     event._skip_websocket_message = True
