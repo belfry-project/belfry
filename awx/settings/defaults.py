@@ -170,6 +170,10 @@ REMOTE_HOST_HEADERS = ['REMOTE_ADDR', 'REMOTE_HOST']
 # REMOTE_HOST_HEADERS will be trusted unconditionally')
 PROXY_IP_ALLOWED_LIST = []
 
+# Number of reverse proxies in front of Belfry that each append the address of their peer to X-Forwarded-For (an ingress, a load balancer).
+# The client address is the entry this many places from the right: entries further left were sent by the client and are ignored.
+TRUSTED_PROXY_HOPS = 1
+
 # If we are behind a reverse proxy/load balancer, use this setting to
 # allow the scheme://addresses from which Tower should trust csrf requests from
 # If this setting is an empty list (the default), we will only trust ourself
