@@ -79,7 +79,9 @@ def validate_url(url):
         if _is_always_denied(ip):
             raise SSRFBlockedError(f"Notification URL {hostname!r} resolves to link-local address {ip} (always blocked)")
         if not hostname_allowed:
-            if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_reserved:
+            check_ip = getattr(ip, 'ipv4_mapped', None) or ip
+            # Everything that is not a public address: private, loopback, reserved, shared address space (100.64.0.0/10), multicast
+            if not check_ip.is_global or check_ip.is_multicast:
                 if not _is_ip_allowed(ip, allow_list):
                     raise SSRFBlockedError(f"Notification URL {hostname!r} resolves to blocked address {ip}")
 
