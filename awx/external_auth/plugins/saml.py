@@ -257,7 +257,16 @@ class SamlPlugin(ExternalLoginMixin, BaseAuth, AbstractAuthenticatorPlugin):
             sp_key=self.setting('SP_PRIVATE_KEY', ''),
             sign_requests=bool(self.setting('SIGN_REQUESTS', False)),
             want_encrypted=bool(self.setting('WANT_ENCRYPTED_ASSERTIONS', False)),
+            name_id_format=self.requested_name_id_format(),
         )
+
+    def requested_name_id_format(self):
+        """Without a user id attribute the NameID is the user id, and only a persistent one is accepted (get_user_id): ask for that format.
+
+        An identity provider that does not force a format follows the request, and would otherwise answer with its own default.
+        With a user id attribute the NameID is not used, so nothing is asked for. This only changes what is requested: the user id is
+        still the NameID value, and a login that worked before was answered with a persistent NameID already."""
+        return None if self.uid_attribute_name() else _saml.NAMEID_PERSISTENT
 
     def identity_issuer(self):
         return self.setting('IDP_ENTITY_ID')

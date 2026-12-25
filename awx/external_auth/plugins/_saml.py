@@ -162,8 +162,12 @@ def idp_certificates(configuration):
     return [to_pem(c) for c in (configuration.get('IDP_CERT'), configuration.get('IDP_CERT_2')) if c]
 
 
-def saml_settings_dict(*, acs_url, sp_entity_id, idp_entity_id, sso_url, idp_certs, sp_cert='', sp_key='', sign_requests=False, want_encrypted=False):
-    """The settings of python3-saml. Everything that makes the checks weaker is fixed here, not configurable."""
+def saml_settings_dict(
+    *, acs_url, sp_entity_id, idp_entity_id, sso_url, idp_certs, sp_cert='', sp_key='', sign_requests=False, want_encrypted=False, name_id_format=None
+):
+    """The settings of python3-saml. Everything that makes the checks weaker is fixed here, not configurable.
+
+    name_id_format is the format the login request asks for; unspecified (the library default) when not given."""
     idp = {'entityId': idp_entity_id, 'singleSignOnService': {'url': sso_url, 'binding': OneLogin_Saml2_Constants.BINDING_HTTP_REDIRECT}}
     if idp_certs:
         idp['x509cert'] = idp_certs[0]
@@ -175,6 +179,7 @@ def saml_settings_dict(*, acs_url, sp_entity_id, idp_entity_id, sso_url, idp_cer
         'sp': {
             'entityId': sp_entity_id,
             'assertionConsumerService': {'url': acs_url, 'binding': OneLogin_Saml2_Constants.BINDING_HTTP_POST},
+            'NameIDFormat': name_id_format or OneLogin_Saml2_Constants.NAMEID_UNSPECIFIED,
             'x509cert': sp_cert or '',
             'privateKey': sp_key or '',
         },
