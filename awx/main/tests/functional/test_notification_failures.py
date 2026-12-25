@@ -9,7 +9,17 @@ import pytest
 from django.db import DatabaseError, connection, transaction
 
 from awx.api.versioning import reverse
-from awx.main.models import Job, JobHostSummary, Notification, NotificationTemplate
+from awx.main.models import (
+    Job,
+    JobHostSummary,
+    Notification,
+    NotificationTemplate,
+    UnifiedJob,
+    WorkflowApproval,
+    WorkflowJobTemplate,
+    WorkflowJobTemplateNode,
+)
+from awx.main.scheduler import WorkflowManager
 
 
 @pytest.fixture
@@ -189,3 +199,80 @@ def test_notification_data_wait_is_bounded(job):
     with mock.patch('awx.main.models.jobs.time.sleep') as sleep, mock.patch('awx.main.models.jobs.time.monotonic', side_effect=[0, 1, 2, 3, 4, 5, 6, 7]):
         assert job.notification_data()['hosts'] == {}
     assert 1 <= sleep.call_count <= 5
+
+
+@pytest.fixture
+def approval_workflow(organization):
+    """Makes a running workflow with one approval node, with the given notification templates for approvals."""
+
+    def make(name, templates):
+        wfjt = WorkflowJobTemplate.objects.create(name=name, organization=organization)
+        wfjt.notification_templates_approvals.add(*templates)
+        node = WorkflowJobTemplateNode.objects.create(workflow_job_template=wfjt)
+        node.create_approval_template(name='approve me', timeout=0)
+        workflow = wfjt.create_unified_job()
+        workflow.status = 'running'  # the task manager does this
+        workflow.save()
+        return workflow
+
+    return make
+
+
+BAD_APPROVAL = "{{ 1 // (1 if approval_status == 'approved' else 0) }}"  # fine in the check of the API, fails for `running`
+
+
+def approval_template(organization, name, message):
+    messages = {event: {'message': message, 'body': message} for event in ('running', 'approved', 'timed_out', 'denied')}
+    return NotificationTemplate.objects.create(
+        name=name,
+        organization=organization,
+        notification_type='webhook',
+        notification_configuration=dict(url='http://example.org', http_method='POST', username='', password='', headers={}),
+        messages={'started': None, 'success': None, 'error': None, 'workflow_approval': messages},
+    )
+
+
+@pytest.mark.django_db
+def test_bad_approval_template_does_not_stop_the_workflow_manager(organization, admin_user, approval_workflow, django_capture_on_commit_callbacks):
+    bad = approval_template(organization, 'bad', BAD_APPROVAL)
+    good = approval_template(organization, 'good', 'state {{ approval_status }}')
+    first = approval_workflow('first', [bad, good])
+    second = approval_workflow('second', [good])
+
+    with mock.patch('awx.main.tasks.system.send_notifications'), mock.patch.object(UnifiedJob, 'websocket_emit_status'):
+        with django_capture_on_commit_callbacks(execute=True):
+            for _ in range(3):
+                WorkflowManager().schedule()
+
+        approvals = WorkflowApproval.objects.all()
+        assert sorted(a.unified_job_node.workflow_job_id for a in approvals) == sorted([first.id, second.id]), 'every workflow has its approval, once'
+        assert {a.status for a in approvals} == {'pending'}
+        assert Notification.objects.filter(notification_template=good, subject='state running').count() == 2
+        # the receiver gets the default text (a webhook has one for the body only)
+        sent = Notification.objects.get(notification_template=bad)
+        assert 'approve me' in sent.body and 'ZeroDivision' not in sent.subject + sent.body
+
+        # and the approval can be answered, also when the template fails for that answer
+        approval = next(a for a in approvals if a.unified_job_node.workflow_job_id == first.id)
+        with mock.patch('awx.main.models.workflow.ScheduleWorkflowManager'):
+            with django_capture_on_commit_callbacks(execute=True):
+                approval.deny()
+    assert WorkflowApproval.objects.get(pk=approval.pk).status == 'failed'
+    assert Notification.objects.filter(notification_template=bad).count() == 2
+
+
+@pytest.mark.django_db
+def test_error_while_preparing_an_approval_notification_is_only_logged(organization, approval_workflow, django_capture_on_commit_callbacks, caplog):
+    workflow = approval_workflow('first', [approval_template(organization, 'good', 'state {{ approval_status }}')])
+
+    def broken(self, nt, approval_status):
+        with connection.cursor() as cursor:
+            cursor.execute('SELECT * FROM no_such_table')
+
+    with mock.patch.object(WorkflowApproval, 'build_approval_notification_message', broken):
+        for _ in range(3):
+            WorkflowManager().schedule()
+    assert WorkflowApproval.objects.count() == 1
+    workflow.refresh_from_db()
+    assert workflow.status == 'running'
+    assert any('Could not prepare notification template' in r.getMessage() for r in caplog.records)
