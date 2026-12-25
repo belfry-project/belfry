@@ -281,3 +281,37 @@ def test_unicode_with_base64_ansi(sqlite_copy, get, admin):
     response = get(url, user=admin, expect=200)
     content = base64.b64decode(json.loads(smart_str(response.content))['content'])
     assert smart_str(content).splitlines() == ['オ%d' % i for i in range(3)]
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('terminator', ['\x07', '\x1b\\'])
+def test_html_stdout_has_no_links_from_terminal_hyperlinks(sqlite_copy, get, admin, terminator):
+    job = Job()
+    job.save()
+    text = '\x1b]8;;javascript:alert(document.domain)' + terminator + 'click me\x1b]8;;' + terminator + '\n'
+    JobEvent(job=job, stdout=text, start_line=0).save()
+    for fmt in ('html', 'api'):
+        response = get(reverse('api:job_stdout', kwargs={'pk': job.pk}) + f'?format={fmt}', user=admin, expect=200)
+        body = smart_str(response.content)
+        assert 'alert(document.domain)' not in body and 'href="javascript' not in body
+        assert 'click me' in body
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    'text',
+    [
+        '\x1b\x1b]x\x07]8;;javascript:alert(1)\x07click me\x1b]8;;\x07',  # removal must not create a new sequence
+        '\x1b\x1b\x1b]x\x07]8;;javascript:alert(1)\x07click me\x1b]8;;\x07',
+        '\x1b]8;;javascript:alert(1)\x07click me',  # unterminated
+        '\x1b]8;;javascript:alert(1)\x1b\\click me\x1b]8;;\x1b\\',
+        '\x1b[0;36mplain click me\x1b[0m',
+    ],
+)
+def test_html_stdout_never_has_a_link(sqlite_copy, get, admin, text):
+    job = Job()
+    job.save()
+    JobEvent(job=job, stdout=text + '\n', start_line=0).save()
+    for fmt in ('html', 'api'):
+        body = smart_str(get(reverse('api:job_stdout', kwargs={'pk': job.pk}) + f'?format={fmt}', user=admin, expect=200).content)
+        assert '<a ' not in body.split('ansi2html-content', 1)[-1]
