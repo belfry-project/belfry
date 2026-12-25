@@ -9,7 +9,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding
 from lxml import etree
 
-from ansible_base.authentication.models import Authenticator
+from ansible_base.authentication.models import Authenticator, AuthenticatorUser
 from awx.external_auth.secrets import _fernet
 from awx.main.models import ActivityStream
 from awx.main.tests.functional.external_auth import saml_support as s
@@ -189,6 +189,19 @@ class TestSpKey:
             'AllowCreate' in request['xml'] and request['acs'] == saml.configuration['CALLBACK_URL'] and request['issuer'] == saml.configuration['SP_ENTITY_ID']
         )
         assert request['destination'] == saml_idp.sso_url and 'RequestedAuthnContext' not in request['xml']
+
+    def test_login_request_asks_for_a_persistent_name_id_without_user_id_attribute(self, saml, saml_idp):
+        _, request = s.start(s.new_browser(), saml, saml_idp)
+        assert 'Format="urn:oasis:names:tc:SAML:2.0:nameid-format:persistent"' in request['xml']
+
+    def test_login_request_keeps_unspecified_with_a_user_id_attribute(self, make_saml_authenticator, saml_idp):
+        auth = make_saml_authenticator(UID_ATTRIBUTE='immutable-id')
+        _, request = s.start(s.new_browser(), auth, saml_idp)
+        assert 'Format="urn:oasis:names:tc:SAML:1.1:nameid-format:unspecified"' in request['xml']
+
+    def test_user_id_is_still_the_persistent_name_id(self, saml, saml_idp):
+        ok(do_login(saml, saml_idp, name_id='persistent-id-7')[1])
+        assert AuthenticatorUser.objects.get(provider=saml).uid == 'persistent-id-7'
 
     def test_encrypted_assertion_is_decrypted_and_validated(self, api, saml_idp, sp):
         data = self.create(api, saml_idp, sp, WANT_ENCRYPTED_ASSERTIONS=True).json()
