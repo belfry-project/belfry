@@ -48,6 +48,14 @@ class IrcBackend(AWXBaseEmailBackend, CustomNotificationBase):
         self.use_ssl = use_ssl
         self.connection = None
 
+    def _wrap_socket(self, sock):
+        # ssl.wrap_socket was removed in Python 3.12. It never verified the certificate (CERT_NONE, no host name check),
+        # so the same is kept here: IRC servers often use a self-signed certificate and there is no setting for a CA.
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        context.check_hostname = False
+        context.verify_mode = ssl.CERT_NONE
+        return context.wrap_socket(sock, server_hostname=self.server)
+
     def open(self):
         if self.connection is not None:
             return False
@@ -55,7 +63,7 @@ class IrcBackend(AWXBaseEmailBackend, CustomNotificationBase):
         irc_client, irc_connection = _irc()
 
         if self.use_ssl:
-            connection_factory = irc_connection.Factory(wrapper=ssl.wrap_socket)
+            connection_factory = irc_connection.Factory(wrapper=self._wrap_socket)
         else:
             connection_factory = irc_connection.Factory()
         try:
