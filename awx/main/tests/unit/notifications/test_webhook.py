@@ -34,6 +34,8 @@ def test_send_messages_as_POST():
             headers={'Content-Type': 'application/json', 'User-Agent': 'AWX 0.0.1.dev (open)'},
             verify=True,
             allow_redirects=False,
+            timeout=mock.ANY,
+            stream=True,
         )
         assert sent_messages == 1
 
@@ -66,6 +68,8 @@ def test_send_messages_as_PUT():
             headers={'Content-Type': 'application/json', 'User-Agent': 'AWX 0.0.1.dev (open)'},
             verify=True,
             allow_redirects=False,
+            timeout=mock.ANY,
+            stream=True,
         )
         assert sent_messages == 1
 
@@ -98,6 +102,8 @@ def test_send_messages_with_username():
             headers={'Content-Type': 'application/json', 'User-Agent': 'AWX 0.0.1.dev (open)'},
             verify=True,
             allow_redirects=False,
+            timeout=mock.ANY,
+            stream=True,
         )
         assert sent_messages == 1
 
@@ -130,6 +136,8 @@ def test_send_messages_with_password():
             headers={'Content-Type': 'application/json', 'User-Agent': 'AWX 0.0.1.dev (open)'},
             verify=True,
             allow_redirects=False,
+            timeout=mock.ANY,
+            stream=True,
         )
         assert sent_messages == 1
 
@@ -162,6 +170,8 @@ def test_send_messages_with_username_and_password():
             headers={'Content-Type': 'application/json', 'User-Agent': 'AWX 0.0.1.dev (open)'},
             verify=True,
             allow_redirects=False,
+            timeout=mock.ANY,
+            stream=True,
         )
         assert sent_messages == 1
 
@@ -194,6 +204,8 @@ def test_send_messages_with_no_verify_ssl():
             headers={'Content-Type': 'application/json', 'User-Agent': 'AWX 0.0.1.dev (open)'},
             verify=False,
             allow_redirects=False,
+            timeout=mock.ANY,
+            stream=True,
         )
         assert sent_messages == 1
 
@@ -231,6 +243,8 @@ def test_send_messages_with_additional_headers():
             },
             verify=True,
             allow_redirects=False,
+            timeout=mock.ANY,
+            stream=True,
         )
         assert sent_messages == 1
 
@@ -269,6 +283,8 @@ def test_send_messages_with_redirects_ok():
             headers={'Content-Type': 'application/json', 'User-Agent': 'AWX 0.0.1.dev (open)'},
             verify=True,
             allow_redirects=False,
+            timeout=mock.ANY,
+            stream=True,
         )
         assert sent_messages == 1
 

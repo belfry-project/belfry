@@ -3,12 +3,13 @@
 
 import logging
 import requests
+from requests.exceptions import RequestException
 import json
 
 from django.utils.encoding import smart_str
 from django.utils.translation import gettext_lazy as _
 
-from awx.main.notifications.base import AWXBaseEmailBackend
+from awx.main.notifications.base import AWXBaseEmailBackend, describe_request_error, request_timeout
 from awx.main.utils import get_awx_http_client_headers
 from awx.main.notifications.custom_notification_base import CustomNotificationBase
 from awx.main.notifications.url_validation import SSRFBlockedError, validate_url
@@ -48,13 +49,23 @@ class RocketChatBackend(AWXBaseEmailBackend, CustomNotificationBase):
                     raise Exception(str(e))
                 continue
 
-            r = requests.post(
-                url,
-                data=json.dumps(payload),
-                headers=get_awx_http_client_headers(),
-                verify=(not self.rocketchat_no_verify_ssl),
-                allow_redirects=False,
-            )
+            try:
+                r = requests.post(
+                    url,
+                    data=json.dumps(payload),
+                    headers=get_awx_http_client_headers(),
+                    verify=(not self.rocketchat_no_verify_ssl),
+                    allow_redirects=False,
+                    timeout=request_timeout(),
+                    stream=True,
+                )
+            except RequestException as e:
+                err = smart_str(_("Error sending notification rocket.chat: {}").format(describe_request_error(e)))
+                logger.error(err)
+                if not self.fail_silently:
+                    raise Exception(err) from None
+                continue
+            r.close()
 
             if r.status_code < 200 or r.status_code >= 300:
                 logger.error(smart_str(_("Error sending notification rocket.chat: {}").format(r.status_code)))

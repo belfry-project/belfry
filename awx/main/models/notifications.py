@@ -5,16 +5,14 @@ from copy import deepcopy
 import datetime
 import logging
 import json
-import traceback
 
 from django.db import models
 from django.conf import settings
 from django.core.mail.message import EmailMessage
-from django.db import connection
+from django.db import connection, transaction
 from django.utils.translation import gettext_lazy as _
 from django.utils.encoding import smart_str, force_str
 from jinja2 import sandbox, ChainableUndefined
-from jinja2.exceptions import TemplateSyntaxError, UndefinedError, SecurityError
 
 from ansible_base.lib.utils.models import prevent_search
 
@@ -483,17 +481,35 @@ class JobNotificationMixin(object):
         if not body_template:
             body_template = default_template.get('body', None)
 
-        if msg_template:
+        def render(template, default, what):
+            """Render a template. A template that fails is logged and replaced by the default one: the text of
+            the error is not sent on, because it can hold internals of the server and the destination is outside."""
             try:
-                msg = env.from_string(msg_template).render(**context)
-            except (TemplateSyntaxError, UndefinedError, SecurityError) as e:
-                msg = '\r\n'.join([e.message, ''.join(traceback.format_exception(None, e, e.__traceback__).replace('\n', '\r\n'))])
+                return env.from_string(template).render(**context)
+            except Exception as e:
+                logger.error(
+                    "Notification template %s (id %s): the %s template of %s could not be rendered for %s %s, the default is used: %s: %s",
+                    nt.name,
+                    nt.id,
+                    what,
+                    self.STATUS_TO_TEMPLATE_TYPE[status],
+                    self.__class__.__name__,
+                    self.id,
+                    type(e).__name__,
+                    getattr(e, 'message', None) or e,
+                )
+            if default and default != template:
+                try:
+                    return env.from_string(default).render(**context)
+                except Exception:
+                    logger.exception("Default %s template of %s could not be rendered", what, nt.notification_type)
+            return ''
+
+        if msg_template:
+            msg = render(msg_template, default_template.get('message', None), 'message')
 
         if body_template:
-            try:
-                body = env.from_string(body_template).render(**context)
-            except (TemplateSyntaxError, UndefinedError, SecurityError) as e:
-                body = '\r\n'.join([e.message, ''.join(traceback.format_exception(None, e, e.__traceback__).replace('\n', '\r\n'))])
+            body = render(body_template, default_template.get('body', None), 'body')
 
         # https://datatracker.ietf.org/doc/html/rfc2822#section-2.2
         # Body should have at least 2 CRLF, some clients will interpret
@@ -527,14 +543,25 @@ class JobNotificationMixin(object):
             return
 
         for nt in set(notification_templates.get(self.STATUS_TO_TEMPLATE_TYPE[status], [])):
-            msg, body = self.build_notification_message(nt, status)
+            # A notification may fail, it may not break the job, the workflow manager or the other notifications.
+            # The savepoint keeps the surrounding transaction usable when a database error is caught here.
+            try:
+                with transaction.atomic():
+                    msg, body = self.build_notification_message(nt, status)
 
-            # Use kwargs to force late-binding
-            # https://stackoverflow.com/a/3431699/10669572
-            def send_it(local_nt=nt, local_msg=msg, local_body=body):
-                def _func():
-                    send_notifications.delay([local_nt.generate_notification(local_msg, local_body).id], job_id=self.id)
+                    # Use kwargs to force late-binding
+                    # https://stackoverflow.com/a/3431699/10669572
+                    def send_it(local_nt=nt, local_msg=msg, local_body=body):
+                        def _func():
+                            try:
+                                send_notifications.delay([local_nt.generate_notification(local_msg, local_body).id], job_id=self.id)
+                            except Exception:
+                                logger.exception(
+                                    "Could not queue notification template %s (id %s) for %s %s", local_nt.name, local_nt.id, self.__class__.__name__, self.id
+                                )
 
-                return _func
+                        return _func
 
-            connection.on_commit(send_it())
+                    connection.on_commit(send_it())
+            except Exception:
+                logger.exception("Could not prepare notification template %s (id %s) for %s %s", nt.name, nt.id, self.__class__.__name__, self.id)

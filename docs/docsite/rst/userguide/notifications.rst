@@ -275,6 +275,18 @@ To allow an internal destination, a superuser adds it to **Notification Connecti
 - a host name, for example ``elastic.internal.example.com``. The address check is skipped for that host. This trusts DNS for that host, so prefer IP addresses or ranges where you can.
 - a host name with a leading dot, for example ``.internal.example.com``, to allow all subdomains.
 
+.. _ug_notifications_timeout:
+
+Notifications that get no answer
+--------------------------------
+
+.. index::
+   pair: notifications; NOTIFICATION_SEND_TIMEOUT
+
+A notification never holds up a job, a workflow or the processing of events. If the destination does not answer, the notification is marked as failed and shows a short error. The error does not repeat the URL, because the URL of a webhook is often a secret.
+
+A superuser sets how long a notification waits under **Settings > System**, in **Notification Send Timeout** (setting ``NOTIFICATION_SEND_TIMEOUT``, 30 seconds by default). It applies to the Grafana, Mattermost, Rocket.Chat, Webhook, Slack, Twilio, Amazon SNS and IRC types. For the types that send a request to a URL, a redirect counts within the same time, and the connection itself gets at most 10 seconds. The email type has its own **Timeout** field.
+
 .. _ug_custom_notifications:
 
 Customize messages
@@ -314,7 +326,7 @@ Messages and message bodies have different content:
 
     You can change this text, keep ``{{ job_metadata }}`` or remove it.
 
-Messages are rendered with Jinja, the same template language Ansible uses. Use double curly braces to insert a value, for example ``{{ job.name }}``. Belfry only allows the fields listed in :ref:`ir_notifications_reference`. If a template has a syntax error or uses a field that is not allowed, Belfry shows an error when you save the notifier. If you clear a custom message, Belfry uses the default message again.
+Messages are rendered with Jinja, the same template language Ansible uses. Use double curly braces to insert a value, for example ``{{ job.name }}``. Belfry only allows the fields listed in :ref:`ir_notifications_reference`. If a template has a syntax error or uses a field that is not allowed, Belfry shows an error when you save the notifier. If you clear a custom message, Belfry uses the default message again. If a message fails to render when a notification is sent, for example because a job does not have the value the template expects, Belfry writes the error in its log and sends the default message instead. The job and the other notifiers are not affected.
 
 The default message of every type and event, except for approvals, is:
 

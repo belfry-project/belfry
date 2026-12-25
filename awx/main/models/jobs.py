@@ -768,17 +768,26 @@ class Job(UnifiedJob, JobOptions, SurveyJobMixin, JobNotificationMixin, TaskMana
     def rescued_hosts(self):
         return self._get_hosts(job_host_summaries__rescued__gt=0)
 
+    def _host_summaries_expected(self):
+        """Host summaries are only written for a job with an inventory, from the stats event, and the number of
+        hosts of that event is kept in host_status_counts. Read it again: this object may be older than the event."""
+        if self.inventory_id is None:
+            return False
+        counts = type(self).objects.filter(pk=self.pk).values_list('host_status_counts', flat=True).first()
+        return bool(counts)
+
     def notification_data(self, block=5):
         data = super(Job, self).notification_data()
         all_hosts = {}
-        # NOTE: Probably related to job event slowness, remove at some point -matburt
-        if block and self.status != 'running':
-            summaries = self.job_host_summaries.all()
-            while block > 0 and not len(summaries):
-                time.sleep(1)
-                block -= 1
-        else:
-            summaries = self.job_host_summaries.all()
+        if block and self.status != 'running' and not self.job_host_summaries.exists() and self._host_summaries_expected():
+            # The summaries are written when the stats event is saved, before the job counts as processed. Normally they are
+            # there. Wait a little for a summary that is slightly late, but only when the job has reported hosts, and stop
+            # as soon as one shows up: a job that never ran a play has no summaries and never will.
+            deadline = time.monotonic() + block
+            while time.monotonic() < deadline:
+                time.sleep(0.25)
+                if self.job_host_summaries.exists():
+                    break
         for h in self.job_host_summaries.all():
             all_hosts[h.host_name] = dict(
                 failed=h.failed,
