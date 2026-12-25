@@ -56,7 +56,6 @@ from wsgiref.util import FileWrapper
 from drf_spectacular.utils import extend_schema_view, extend_schema
 
 # django-ansible-base
-from ansible_base.lib.utils.requests import get_remote_hosts
 from ansible_base.rbac.models import RoleEvaluation
 from ansible_base.lib.utils.schema import extend_schema_if_available
 from ansible_base.lib.utils.views.deprecation import DeprecatedFieldsViewMixin, deprecated
@@ -104,6 +103,7 @@ from awx.main.utils import (
     ignore_inventory_computed_fields,
 )
 from awx.main.utils.encryption import encrypt_value
+from awx.main.utils.proxy import get_client_hosts
 from awx.main.utils.external_credentials import RESERVED_METADATA_KEYS, guarded_lookup, prepare_test_inputs
 from awx.main.utils.api_tokens import record_token_activity
 from awx.main.utils.filters import SmartFilter
@@ -3191,7 +3191,7 @@ class JobTemplateCallback(GenericAPIView):
         host for the current request.
         """
         # Find the list of remote host names/IPs to check.
-        remote_hosts = set(get_remote_hosts(self.request))
+        remote_hosts = set(get_client_hosts(self.request))
         # Add the reverse lookup of IP addresses.
         for rh in list(remote_hosts):
             try:
