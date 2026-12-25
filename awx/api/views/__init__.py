@@ -4794,8 +4794,11 @@ class UnifiedJobStdout(RetrieveAPIView):
                 # Remove any ANSI escape sequences containing job event data.
                 content = re.sub(r'\x1b\[K(?:[A-Za-z0-9+/=]+\x1b\[\d+D)+\x1b\[K', '', content)
 
+                # Operating system commands (such as the hyperlink sequence) are not shown; ansi2html would turn a link into an anchor
+                # with any scheme, including javascript:.
+                html_content = re.sub(r'\x1b+\][^\x07\x1b]*(?:\x07|\x1b\\)?', '', content)
                 conv = Ansi2HTMLConverter()
-                body = conv.convert(html.escape(content))
+                body = conv.convert(html.escape(html_content))
 
                 context = {'title': get_view_name(self.__class__), 'body': mark_safe(body), 'dark': dark_bg, 'content_only': content_only}
                 data = render_to_string('api/stdout.html', context).strip()
