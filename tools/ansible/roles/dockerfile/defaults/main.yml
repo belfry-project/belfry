@@ -9,7 +9,7 @@ template_dest: '_build'
 # Node.js major version for the UI build, shared with the CI workflows through .nvmrc
 nodejs_version: "{{ lookup('ansible.builtin.file', role_path + '/../../../../.nvmrc') | trim }}"
 
-receptor_image: ghcr.io/belfry-project/receptor:v1.6.11-belfry.1@sha256:953a41a4182fa1bfd711ed14186115e99073939c0c2f7b3d81216be196f0c7e3
+receptor_image: ghcr.io/belfry-project/receptor:v1.6.11-belfry.1@sha256:e2347d63f6387dccde5e7fea7aaf8c28cbc5e5e36abf47ab61ffbd74ba042c64
 
 # Helper vars to construct the proper download URL for the current architecture
 image_architecture: '{{ { "x86_64": "amd64", "aarch64": "arm64", "armv7": "arm", "arm64": "arm64", "ppc64le": "ppc64le" }[ansible_facts.architecture] }}'

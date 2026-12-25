@@ -75,7 +75,7 @@ IMAGE_KUBE=$(DEV_DOCKER_TAG_BASE)/$(GIT_REPO_NAME):$(COMPOSE_TAG)
 # Common command to use for running ansible-playbook
 ANSIBLE_PLAYBOOK ?= ansible-playbook -e ansible_python_interpreter=$(PYTHON)
 
-RECEPTOR_IMAGE ?= ghcr.io/belfry-project/receptor:v1.6.11-belfry.1@sha256:953a41a4182fa1bfd711ed14186115e99073939c0c2f7b3d81216be196f0c7e3
+RECEPTOR_IMAGE ?= ghcr.io/belfry-project/receptor:v1.6.11-belfry.1@sha256:e2347d63f6387dccde5e7fea7aaf8c28cbc5e5e36abf47ab61ffbd74ba042c64
 
 # Python packages to install only from source (not from binary wheels)
 # Comma separated list. lxml and xmlsec are built against the OS libxml2/xmlsec1/openssl (SAML login), not from bundled wheels.
