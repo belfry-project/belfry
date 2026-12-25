@@ -145,3 +145,81 @@ def test_system_auditor_role_map(client, idp, authenticator, setup_managed_roles
     client.logout()
     ok(idp.login(client, authenticator, groups=[]))
     assert not user_of(authenticator).is_system_auditor
+
+
+def _allow(authenticator, name, group, revoke, order=0):
+    AuthenticatorMap.objects.create(
+        name=name, authenticator=authenticator, map_type='allow', revoke=revoke, order=order, triggers={'groups': {'has_or': [group]}}
+    )
+
+
+@pytest.mark.parametrize('groups', [[], ['visitors']])
+def test_allow_map_without_revoke_still_refuses(client, idp, authenticator, groups):
+    _allow(authenticator, 'allow', 'staff', revoke=False)
+    failed(idp.login(client, authenticator, groups=groups), 'access_denied')
+    assert not User.objects.exists()
+    ok(idp.login(client, authenticator, groups=['staff']))
+
+
+def test_two_allow_maps_without_revoke_refuse_users_in_neither_group(client, idp, authenticator):
+    _allow(authenticator, 'a', 'A', revoke=False, order=0)
+    _allow(authenticator, 'b', 'B', revoke=False, order=1)
+    failed(idp.login(client, authenticator, groups=['X']), 'access_denied')
+    ok(idp.login(client, authenticator, groups=['B']))
+
+
+def test_existing_user_leaving_the_allowed_group_is_refused_without_revoke(client, idp, authenticator):
+    _allow(authenticator, 'allow', 'staff', revoke=False)
+    ok(idp.login(client, authenticator, groups=['staff']))
+    client.logout()
+    failed(idp.login(client, authenticator, groups=['other']))
+    assert User.objects.filter(username='alice').exists()
+
+
+def test_disabled_allow_map_is_ignored(client, idp, authenticator):
+    AuthenticatorMap.objects.create(
+        name='allow', authenticator=authenticator, map_type='allow', revoke=False, enabled=False, triggers={'groups': {'has_or': ['staff']}}
+    )
+    ok(idp.login(client, authenticator, groups=['other']))
+
+
+def test_superuser_map_without_revoke_takes_the_right_away(client, idp, authenticator):
+    AuthenticatorMap.objects.create(name='su', authenticator=authenticator, map_type='is_superuser', revoke=False, triggers={'groups': {'has_or': ['admins']}})
+    ok(idp.login(client, authenticator, groups=['admins']))
+    assert user_of(authenticator).is_superuser
+    client.logout()
+    ok(idp.login(client, authenticator, groups=[]))
+    user = user_of(authenticator)
+    user.refresh_from_db()
+    assert not user.is_superuser
+
+
+def test_superuser_flag_is_kept_without_a_superuser_map(client, idp, authenticator):
+    ok(idp.login(client, authenticator, groups=[]))
+    User.objects.update(is_superuser=True)
+    client.logout()
+    ok(idp.login(client, authenticator, groups=[]))
+    assert User.objects.get(username='alice').is_superuser
+
+
+def test_only_allow_map_with_unknown_trigger_keys_refuses_everybody(client, idp, authenticator):
+    AuthenticatorMap.objects.create(name='broken', authenticator=authenticator, map_type='allow', revoke=True, triggers={'bogus': {}})
+    failed(idp.login(client, authenticator, groups=['staff']), 'access_denied')
+    assert not User.objects.exists()
+
+
+def test_invalid_allow_map_next_to_a_matching_one_allows(client, idp, authenticator):
+    AuthenticatorMap.objects.create(name='broken', authenticator=authenticator, map_type='allow', revoke=True, order=0, triggers={'bogus': {}})
+    _allow(authenticator, 'staff', 'staff', revoke=True, order=1)
+    ok(idp.login(client, authenticator, groups=['staff']))
+    client.logout()
+    failed(idp.login(client, authenticator, groups=['other']), 'access_denied')
+
+
+def test_invalid_superuser_map_takes_the_flag_away(client, idp, authenticator):
+    AuthenticatorMap.objects.create(name='broken', authenticator=authenticator, map_type='is_superuser', revoke=False, triggers={'bogus': {}})
+    ok(idp.login(client, authenticator, groups=[]))
+    User.objects.update(is_superuser=True)
+    client.logout()
+    ok(idp.login(client, authenticator, groups=[]))
+    assert not User.objects.get(username='alice').is_superuser
