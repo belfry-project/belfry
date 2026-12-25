@@ -298,3 +298,27 @@ def test_error_body_of_the_server_is_not_returned(post, admin, vault_credential,
     r = post(endpoint(vault_credential), {'metadata': {'secret_path': 'p'}}, admin)
     assert r.status_code == 400
     assert '403' in r.data['detail'] and 'internal-secret-hostname' not in str(r.data)
+
+
+@pytest.mark.django_db
+def test_missing_field_is_named_in_the_message(post, admin, vault_credential, backend):
+    backend.side_effect = KeyError('secret_key')
+    r = post(endpoint(vault_credential), {'metadata': {'secret_path': 'p'}}, admin, expect=400)
+    assert r.data['detail'] == "The field 'secret_key' is required for this test, but it has no value."
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('key', ['lease_duration', 'url'])
+def test_key_error_that_is_not_a_missing_input_gets_a_neutral_message(post, admin, vault_credential, backend, key):
+    """`lease_duration` could be a key of the answer of the external server; `url` is an input that has a value."""
+    backend.side_effect = KeyError(key)
+    r = post(endpoint(vault_credential), {'metadata': {'secret_path': 'p', 'secret_key': 'k'}}, admin, expect=400)
+    assert key not in r.data['detail'] and 'required' not in r.data['detail']
+    assert r.data['detail'].startswith('The test could not be completed')
+
+
+@pytest.mark.django_db
+def test_other_errors_keep_their_text(post, admin, vault_credential, backend):
+    backend.side_effect = RuntimeError('boom')
+    r = post(endpoint(vault_credential), {'metadata': {'secret_path': 'p'}}, admin, expect=400)
+    assert r.data['detail'] == 'boom'

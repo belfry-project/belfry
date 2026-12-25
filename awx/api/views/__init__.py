@@ -3,6 +3,7 @@
 
 # Python
 import dateutil
+import psycopg
 import functools
 import html
 import itertools
@@ -19,6 +20,7 @@ from jwt import decode as _jwt_decode
 from urllib3.exceptions import ConnectTimeoutError
 
 # Django
+from django.apps import apps
 from django.conf import settings
 from django.core.exceptions import FieldError, ObjectDoesNotExist
 from django.db.models import Q, Sum, Count, Subquery, OuterRef
@@ -153,12 +155,56 @@ def unpartitioned_event_horizon(cls):
             return 0
 
 
+def integrity_error_detail(exc, view_model=None):
+    """
+    The API answer for a database constraint violation: the field and what is wrong, never the text of the database.
+    """
+    diag = getattr(exc.__cause__, 'diag', None)
+    columns = []
+    table = getattr(diag, 'table_name', None)
+    if isinstance(exc.__cause__, psycopg.errors.UniqueViolation):
+        # PostgreSQL: the detail reads `Key (name, organization_id)=(...) already exists.`
+        found = re.match(r'Key \(([^)]*)\)=', getattr(diag, 'message_detail', None) or '')
+        columns = [c.strip().strip('"') for c in found.group(1).split(',')] if found else []
+    else:
+        # SQLite (tests): `UNIQUE constraint failed: main_inventory.name, main_inventory.organization_id`
+        found = re.match(r'UNIQUE constraint failed: (.*)$', str(exc.args[0]) if exc.args else '')
+        if found:
+            pairs = [c.strip().rsplit('.', 1) for c in found.group(1).split(',')]
+            columns = [c[-1] for c in pairs]
+            table = pairs[0][0] if len(pairs[0]) == 2 else None
+    if not columns:
+        logger.warning('Database constraint violation: %s', exc.args[0] if exc.args else exc.__class__.__name__)
+        return _('The change conflicts with existing data and was not saved.')
+    model = view_model if hasattr(view_model, '_meta') else None
+    if model is None:
+        model = next((m for m in apps.get_models() if m._meta.db_table == table), None)
+    fields = []
+    for column in columns:
+        field = None
+        try:
+            field = model._meta.get_field(column[:-3] if column.endswith('_id') and column != 'id' else column) if model else None
+        except Exception:
+            pass
+        fields.append(field.name if field is not None else (column[:-3] if column.endswith('_id') else column))
+    others = [f.replace('_', ' ') for f in fields if f not in ('name', 'polymorphic_ctype')]
+    kind = str(model._meta.verbose_name) if model else _('object')
+    key = 'name' if 'name' in fields else fields[0]
+    if not others and key == 'name':
+        message = _('This name is already in use by another %(kind)s.') % {'kind': kind}
+    elif key == 'name':
+        message = _('This name is already in use by another %(kind)s with the same %(others)s.') % {'kind': kind, 'others': ' and '.join(others)}
+    else:
+        message = _('This %(fields)s is already in use by another %(kind)s.') % {'kind': kind, 'fields': ' and '.join(others or [key.replace('_', ' ')])}
+    return {key: [message]}
+
+
 def api_exception_handler(exc, context):
     """
     Override default API exception handler to catch IntegrityError exceptions.
     """
     if isinstance(exc, IntegrityError):
-        exc = ParseError(exc.args[0])
+        exc = ParseError(integrity_error_detail(exc, getattr(context.get('view'), 'model', None)))
     if isinstance(exc, FieldError):
         exc = ParseError(exc.args[0])
     if isinstance(context['view'], UnifiedJobStdout):
@@ -1766,7 +1812,7 @@ class OIDCCredentialTestMixin:
 
         return {'details': {'sent_jwt_payload': self._decode_jwt_payload_for_display(jwt_token)}}
 
-    def _call_backend_with_error_handling(self, plugin, backend_kwargs, response_body, namespace=None):
+    def _call_backend_with_error_handling(self, plugin, backend_kwargs, response_body, namespace=None, inputs=None):
         """Call credential backend and handle errors."""
         try:
             with guarded_lookup(namespace, backend_kwargs), set_environ(**settings.AWX_TASK_ENV):
@@ -1777,9 +1823,22 @@ class OIDCCredentialTestMixin:
             self._add_error_to_response(response_body, message)
             return Response(response_body, status=status.HTTP_400_BAD_REQUEST)
         except Exception as exc:
-            message = self._extract_generic_error_message(exc)
+            message = self._missing_field_message(exc, backend_kwargs, inputs) or self._extract_generic_error_message(exc)
             self._add_error_to_response(response_body, message)
             return Response(response_body, status=status.HTTP_400_BAD_REQUEST)
+
+    @staticmethod
+    def _missing_field_message(exc, backend_kwargs, inputs):
+        """A plugin that reads an input without a value fails with a KeyError, whose text is only the quoted name. A KeyError can
+        also come from the answer of the external server: only name the field when it is an input or metadata field of the type."""
+        if not isinstance(exc, KeyError) or len(exc.args) != 1 or not isinstance(exc.args[0], str):
+            return None
+        name = exc.args[0]
+        field_ids = {field.get('id') for key in ('fields', 'metadata') for field in (inputs or {}).get(key, [])}
+        if name in field_ids and backend_kwargs.get(name) in (None, ''):
+            return _("The field '%(name)s' is required for this test, but it has no value.") % {'name': name}
+        logger.info('Credential test failed with a KeyError (%r)', name)
+        return _('The test could not be completed: the plugin or the external server answered with unexpected data.')
 
     @staticmethod
     def _extract_http_error_message(exc):
@@ -1854,7 +1913,9 @@ class CredentialExternalTest(OIDCCredentialTestMixin, SubDetailAPIView):
                 response_body['details'] = {'error_message': error_message}
                 return Response(response_body, status=status.HTTP_400_BAD_REQUEST)
 
-        return self._call_backend_with_error_handling(obj.credential_type.plugin, backend_kwargs, response_body, obj.credential_type.namespace)
+        return self._call_backend_with_error_handling(
+            obj.credential_type.plugin, backend_kwargs, response_body, obj.credential_type.namespace, obj.credential_type.inputs
+        )
 
 
 class CredentialInputSourceDetail(RetrieveUpdateDestroyAPIView):
@@ -1926,7 +1987,7 @@ class CredentialTypeExternalTest(OIDCCredentialTestMixin, SubDetailAPIView):
                 response_body['details'] = {'error_message': error_message}
                 return Response(response_body, status=status.HTTP_400_BAD_REQUEST)
 
-        return self._call_backend_with_error_handling(obj.plugin, backend_kwargs, response_body, obj.namespace)
+        return self._call_backend_with_error_handling(obj.plugin, backend_kwargs, response_body, obj.namespace, obj.inputs)
 
 
 class HostRelatedSearchMixin(object):
