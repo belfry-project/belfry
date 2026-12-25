@@ -83,6 +83,17 @@ class ProjectLaunchPlaybookSerializer(BaseSerializer):
             'become_enabled',
         )
 
+    def get_fields(self):
+        fields = super().get_fields()
+        request = self.context.get('request')
+        if request is not None and not request.user.is_anonymous:
+            # An object the user cannot read is answered like one that does not exist, before any other check.
+            for name in ('inventory', 'execution_environment', 'credentials', 'instance_groups'):
+                field = fields[name]
+                relation = getattr(field, 'child_relation', field)
+                relation.queryset = request.user.get_queryset(relation.queryset.model)
+        return fields
+
     def get_playbooks(self, obj):
         # same list as /api/v2/projects/N/playbooks/
         return obj.playbook_files if obj.scm_type else obj.playbooks
