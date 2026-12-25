@@ -14,6 +14,7 @@ from rest_framework import serializers
 from awx.conf import fields, register, register_validate
 from awx.main.models import ExecutionEnvironment
 from awx.main.constants import SUBSCRIPTION_USAGE_MODEL_UNIQUE_HOSTS
+from awx.main.utils.external_credentials import normalize_origin
 from awx.main.tasks.policy import OPA_AUTH_TYPES
 
 logger = logging.getLogger('awx.main.conf')
@@ -120,6 +121,23 @@ register(
         "Use a dot prefix (e.g. .internal.example.com) to allow all subdomains. "
         "Note: hostname entries trust DNS resolution for the named host; "
         "use IP/CIDR entries where possible for stronger guarantees."
+    ),
+    category=_('System'),
+    category_slug='system',
+    required=False,
+)
+
+register(
+    'CREDENTIAL_LOOKUP_AMBIENT_AUTH_ALLOW_LIST',
+    field_class=fields.StringListField,
+    default=[],
+    label=_('Addresses allowed for lookups that use the identity of Belfry itself'),
+    help_text=_(
+        "Some external credential lookups can authenticate with the identity of the Belfry pod instead of a stored secret: "
+        "HashiCorp Vault with Kubernetes authentication sends the service account token of the pod, Azure Key Vault without "
+        "client credentials uses the managed identity. Such a lookup is only made for the addresses in this list, for the credential "
+        "test and for jobs. Enter the full origin of each server, for example https://vault.example.com:8200. "
+        "When the list is empty, these lookups are refused."
     ),
     category=_('System'),
     category_slug='system',
@@ -1173,6 +1191,21 @@ def notification_ip_allow_list_validate(serializer, attrs):
 
 
 register_validate('system', notification_ip_allow_list_validate)
+
+
+def credential_lookup_ambient_auth_validate(serializer, attrs):
+    if 'CREDENTIAL_LOOKUP_AMBIENT_AUTH_ALLOW_LIST' not in attrs:
+        return attrs
+    errors = []
+    for entry in attrs['CREDENTIAL_LOOKUP_AMBIENT_AUTH_ALLOW_LIST']:
+        if normalize_origin(entry) is None:
+            errors.append(f"{entry!r} is not a plain http(s) URL such as https://vault.example.com:8200.")
+    if errors:
+        raise serializers.ValidationError(_('\n'.join(errors)))
+    return attrs
+
+
+register_validate('system', credential_lookup_ambient_auth_validate)
 
 
 register(
