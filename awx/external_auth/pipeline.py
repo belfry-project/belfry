@@ -83,6 +83,7 @@ def apply_maps(backend, *args, **kwargs):
     """Group/attribute maps (allow, superuser, organization, team, role). Undo a user created by a login that is denied."""
     _warn_if_groups_claim_missing(backend, kwargs.get('response'))
     try:
+        _enforce_allow_maps(backend, kwargs.get('response'), kwargs.get('user'))
         result = create_user_claims_pipeline(*args, backend=backend, **kwargs)
     except Exception:
         _discard_new_user(kwargs)
@@ -93,6 +94,39 @@ def apply_maps(backend, *args, **kwargs):
         raise errors.RolesNotApplied(backend)
     if result == SOCIAL_AUTH_PIPELINE_FAILED_STATUS:
         _discard_new_user(kwargs)
+        raise errors.AccessDenied(backend)
+
+
+def _enforce_allow_maps(backend, response, user):
+    """Settle what the library leaves open when a map has ``revoke`` off.
+
+    * A login method with enabled ``allow`` maps refuses a user when none of them produced a result for this login. The library
+      treats a trigger that does not match as "skipped" unless ``revoke`` is on, and a skipped ``allow`` map lets the user in.
+    * A login method with enabled ``is_superuser`` maps takes the flag away from a user for whom none of them applies.
+    """
+    from ansible_base.authentication.models import AuthenticatorMap
+    from ansible_base.authentication.utils.claims import create_claims, merge_groups_from_claim_sources
+
+    auth = backend.database_instance
+    maps = list(AuthenticatorMap.objects.filter(authenticator=auth.pk, enabled=True))
+    allow_ids = {str(m.pk) for m in maps if m.map_type == 'allow'}
+    has_superuser_map = any(m.map_type == 'is_superuser' for m in maps)
+    if (not allow_ids and not has_superuser_map) or user is None:
+        return
+    groups_claim = backend.groups_claim if backend.groups_claim is not None else 'Group'
+    id_token = backend.id_token if hasattr(backend, 'id_token') else None
+    groups = backend.get_user_groups(merge_groups_from_claim_sources(groups_claim, response, id_token))
+    result = create_claims(auth, user.username, backend.get_claims_attrs(response), groups)
+    if has_superuser_map and result['is_superuser'] is None and user.is_superuser:
+        user.is_superuser = False
+        user.save(update_fields=['is_superuser'])
+    if not allow_ids:
+        return
+    # a real result is a boolean; 'skipped' and 'invalid' (unknown trigger keys) are not results
+    touched = any(
+        str(key) in allow_ids and isinstance(value, bool) for entry in result['last_login_map_results'] for key, value in entry.items() if key != 'enabled'
+    )
+    if not touched:
         raise errors.AccessDenied(backend)
 
 
