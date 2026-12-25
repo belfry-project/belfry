@@ -96,8 +96,8 @@ class HostOverview(RetrieveAPIView):
     def _facts(self, host, keys):
         facts = host.ansible_facts or {}
         if host.inventory.kind == 'constructed' and host.instance_id:
-            # Facts of a constructed inventory host live on the input inventory's host.
-            source = models.Host.objects.filter(pk=host.instance_id).values_list('ansible_facts', flat=True).first()
+            # Facts of a constructed inventory host live on the input inventory's host; only for a user who may read that host.
+            source = self.request.user.get_queryset(models.Host).filter(pk=host.instance_id).values_list('ansible_facts', flat=True).first()
             facts = source or {}
         if keys is None:
             return facts

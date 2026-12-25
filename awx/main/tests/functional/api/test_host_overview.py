@@ -123,3 +123,13 @@ def test_overview_query_count(get, admin_user, overview_host, django_assert_max_
         data = get(url + '?jobs=50', admin_user, expect=200).data
     assert len(data['last_job_per_template']) == 11
     assert len(data['recent_jobs']) == 32
+
+
+@pytest.mark.django_db
+def test_overview_constructed_facts_need_read_on_the_input_host(get, alice, organization, overview_host):
+    constructed = Inventory.objects.create(name='overview-constructed', kind='constructed', organization=organization)
+    constructed_host = Host.objects.create(name='web1', inventory=constructed, instance_id=str(overview_host.pk))
+    constructed.read_role.members.add(alice)
+    assert get_overview(get, constructed_host, alice).data['facts'] == {}
+    overview_host.inventory.read_role.members.add(alice)
+    assert get_overview(get, constructed_host, alice).data['facts']['ansible_distribution'] == 'RedHat'
