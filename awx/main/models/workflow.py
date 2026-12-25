@@ -9,7 +9,7 @@ from copy import copy
 from urllib.parse import urljoin
 
 # Django
-from django.db import connection, models
+from django.db import connection, models, transaction
 from django.conf import settings
 from django.utils.translation import gettext_lazy as _
 from django.core.exceptions import ObjectDoesNotExist
@@ -21,14 +21,13 @@ from django.utils.timezone import now, timedelta
 from crum import get_current_user
 
 from jinja2 import sandbox
-from jinja2.exceptions import TemplateSyntaxError, UndefinedError, SecurityError
 
 from ansible_base.lib.utils.models import prevent_search
 
 # AWX
 from awx.api.versioning import reverse
 from awx.main.models import accepts_json, UnifiedJobTemplate, UnifiedJob
-from awx.main.models.notifications import NotificationTemplate, JobNotificationMixin
+from awx.main.models.notifications import NotificationTemplate, JobNotificationMixin, render_notification_template
 from awx.main.models.base import CreatedModifiedModel, VarsDictProperty
 from awx.main.models.rbac import ROLE_SINGLETON_SYSTEM_ADMINISTRATOR, ROLE_SINGLETON_SYSTEM_AUDITOR
 from awx.main.fields import ImplicitRoleField, JSONBlob, OrderedManyToManyField
@@ -967,20 +966,26 @@ class WorkflowApproval(UnifiedJob, JobNotificationMixin):
         if self.workflow_job_template is None:
             return
         for nt in self.workflow_job_template.notification_templates["approvals"]:
+            # A notification may fail, it may not break the workflow manager, which runs this for every workflow of the
+            # instance. The savepoint keeps the surrounding transaction usable when a database error is caught here.
             try:
-                notification_subject, notification_body = self.build_approval_notification_message(nt, approval_status)
+                with transaction.atomic():
+                    notification_subject, notification_body = self.build_approval_notification_message(nt, approval_status)
+
+                    # Use kwargs to force late-binding
+                    # https://stackoverflow.com/a/3431699/10669572
+                    def send_it(local_nt=nt, local_subject=notification_subject, local_body=notification_body):
+                        def _func():
+                            try:
+                                send_notifications.delay([local_nt.generate_notification(local_subject, local_body).id], job_id=self.id)
+                            except Exception:
+                                logger.exception("Could not queue notification template %s (id %s) for approval %s", local_nt.name, local_nt.id, self.id)
+
+                        return _func
+
+                    connection.on_commit(send_it())
             except Exception:
-                raise NotImplementedError("build_approval_notification_message() does not exist")
-
-            # Use kwargs to force late-binding
-            # https://stackoverflow.com/a/3431699/10669572
-            def send_it(local_nt=nt, local_subject=notification_subject, local_body=notification_body):
-                def _func():
-                    send_notifications.delay([local_nt.generate_notification(local_subject, local_body).id], job_id=self.id)
-
-                return _func
-
-            connection.on_commit(send_it())
+                logger.exception("Could not prepare notification template %s (id %s) for approval %s", nt.name, nt.id, self.id)
 
     def build_approval_notification_message(self, nt, approval_status):
         env = sandbox.ImmutableSandboxedEnvironment()
@@ -992,7 +997,7 @@ class WorkflowApproval(UnifiedJob, JobNotificationMixin):
 
         # Use custom template if available
         if nt.messages and nt.messages.get('workflow_approval', None):
-            template = nt.messages['workflow_approval'].get(approval_status, {})
+            template = nt.messages['workflow_approval'].get(approval_status, {}) or {}
             msg_template = template.get('message', None)
             body_template = template.get('body', None)
         # If custom template not provided, look up default template
@@ -1002,17 +1007,12 @@ class WorkflowApproval(UnifiedJob, JobNotificationMixin):
         if not body_template:
             body_template = default_template.get('body', None)
 
+        event = 'workflow_approval ({})'.format(approval_status)
         if msg_template:
-            try:
-                msg = env.from_string(msg_template).render(**context)
-            except (TemplateSyntaxError, UndefinedError, SecurityError):
-                msg = ''
+            msg = render_notification_template(env, nt, self, event, 'message', msg_template, default_template.get('message', None), context)
 
         if body_template:
-            try:
-                body = env.from_string(body_template).render(**context)
-            except (TemplateSyntaxError, UndefinedError, SecurityError):
-                body = ''
+            body = render_notification_template(env, nt, self, event, 'body', body_template, default_template.get('body', None), context)
 
         return (msg, body)
 

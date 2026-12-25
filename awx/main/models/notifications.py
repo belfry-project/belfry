@@ -243,6 +243,32 @@ class Notification(CreatedModifiedModel):
         return reverse('api:notification_detail', kwargs={'pk': self.pk}, request=request)
 
 
+def render_notification_template(env, nt, job, event, what, template, default, context):
+    """Render the message or body (`what`) of notification template `nt` for an event of `job`. A template that fails is
+    logged and replaced by the default one: the text of the error is not sent on, because it can hold internals of the
+    server and the destination is outside. Never raises: a notification may not break the job or the workflow manager."""
+    try:
+        return env.from_string(template).render(**context)
+    except Exception as e:
+        logger.error(
+            "Notification template %s (id %s): the %s template of %s could not be rendered for %s %s, the default is used: %s: %s",
+            nt.name,
+            nt.id,
+            what,
+            event,
+            job.__class__.__name__,
+            job.id,
+            type(e).__name__,
+            getattr(e, 'message', None) or e,
+        )
+    if default and default != template:
+        try:
+            return env.from_string(default).render(**context)
+        except Exception:
+            logger.exception("Default %s template of %s could not be rendered", what, nt.notification_type)
+    return ''
+
+
 class JobNotificationMixin(object):
     STATUS_TO_TEMPLATE_TYPE = {'succeeded': 'success', 'running': 'started', 'failed': 'error'}
     # Tree of fields that can be safely referenced in a notification message
@@ -481,35 +507,12 @@ class JobNotificationMixin(object):
         if not body_template:
             body_template = default_template.get('body', None)
 
-        def render(template, default, what):
-            """Render a template. A template that fails is logged and replaced by the default one: the text of
-            the error is not sent on, because it can hold internals of the server and the destination is outside."""
-            try:
-                return env.from_string(template).render(**context)
-            except Exception as e:
-                logger.error(
-                    "Notification template %s (id %s): the %s template of %s could not be rendered for %s %s, the default is used: %s: %s",
-                    nt.name,
-                    nt.id,
-                    what,
-                    self.STATUS_TO_TEMPLATE_TYPE[status],
-                    self.__class__.__name__,
-                    self.id,
-                    type(e).__name__,
-                    getattr(e, 'message', None) or e,
-                )
-            if default and default != template:
-                try:
-                    return env.from_string(default).render(**context)
-                except Exception:
-                    logger.exception("Default %s template of %s could not be rendered", what, nt.notification_type)
-            return ''
-
+        event = self.STATUS_TO_TEMPLATE_TYPE[status]
         if msg_template:
-            msg = render(msg_template, default_template.get('message', None), 'message')
+            msg = render_notification_template(env, nt, self, event, 'message', msg_template, default_template.get('message', None), context)
 
         if body_template:
-            body = render(body_template, default_template.get('body', None), 'body')
+            body = render_notification_template(env, nt, self, event, 'body', body_template, default_template.get('body', None), context)
 
         # https://datatracker.ietf.org/doc/html/rfc2822#section-2.2
         # Body should have at least 2 CRLF, some clients will interpret
