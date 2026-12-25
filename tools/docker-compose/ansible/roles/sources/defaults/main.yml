@@ -8,7 +8,7 @@ pg_tls: false
 control_plane_node_count: 1
 minikube_container_group: false
 receptor_socket_file: /var/run/awx-receptor/receptor.sock
-receptor_image: ghcr.io/belfry-project/receptor:v1.6.9-belfry.2@sha256:68f04866e27d70d74cfd8a8e9d1e18c6edf90282b562b2f783577975780da248
+receptor_image: ghcr.io/belfry-project/receptor:v1.6.11-belfry.1@sha256:953a41a4182fa1bfd711ed14186115e99073939c0c2f7b3d81216be196f0c7e3
 ingress_path: /
 api_urlpattern_prefix: ''
 

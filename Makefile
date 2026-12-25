@@ -75,14 +75,14 @@ IMAGE_KUBE=$(DEV_DOCKER_TAG_BASE)/$(GIT_REPO_NAME):$(COMPOSE_TAG)
 # Common command to use for running ansible-playbook
 ANSIBLE_PLAYBOOK ?= ansible-playbook -e ansible_python_interpreter=$(PYTHON)
 
-RECEPTOR_IMAGE ?= ghcr.io/belfry-project/receptor:v1.6.9-belfry.2@sha256:68f04866e27d70d74cfd8a8e9d1e18c6edf90282b562b2f783577975780da248
+RECEPTOR_IMAGE ?= ghcr.io/belfry-project/receptor:v1.6.11-belfry.1@sha256:953a41a4182fa1bfd711ed14186115e99073939c0c2f7b3d81216be196f0c7e3
 
 # Python packages to install only from source (not from binary wheels)
 # Comma separated list. lxml and xmlsec are built against the OS libxml2/xmlsec1/openssl (SAML login), not from bundled wheels.
 SRC_ONLY_PKGS ?= cffi,pycparser,psycopg,twilio,lxml,xmlsec
 # These should be upgraded in the AWX and Ansible venv before attempting
 # to install the actual requirements
-VENV_BOOTSTRAP ?= pip==25.3 setuptools==80.10.2 setuptools_scm[toml]==9.2.2 wheel==0.46.3 cython==3.1.3
+VENV_BOOTSTRAP ?= pip==26.1.2 setuptools==84.2.1 setuptools_scm[toml]==9.2.2 wheel==0.46.3 cython==3.1.3
 
 NAME ?= awx
 
