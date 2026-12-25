@@ -429,23 +429,57 @@ def send_notifications(notification_list, job_id=None):
         job_actual.notifications.add(*notifications)
 
     for notification in notifications:
-        update_fields = ['status', 'notifications_sent']
-        try:
-            sent = notification.notification_template.send(notification.subject, notification.body)
-            notification.status = "successful"
-            notification.notifications_sent = sent
-            if job_id is not None:
-                job_actual.log_lifecycle("notifications_sent")
-        except Exception as e:
-            logger.exception("Send Notification Failed {}".format(e))
-            notification.status = "failed"
-            notification.error = smart_str(e)
-            update_fields.append('error')
-        finally:
+        # One send at a time per notification, also across nodes: the normal message and the sweep below can both carry the
+        # same notification. Whoever gets the lock re-reads the status and only sends a pending one; the result is saved
+        # before the lock is released.
+        with advisory_lock(f'send_notification_{notification.id}', wait=False) as acquired:
+            if not acquired:
+                logger.info('Notification %s is being sent by another task, skipping it here', notification.id)
+                continue
+            notification.refresh_from_db(fields=['status'])
+            if notification.status != 'pending':
+                logger.info('Notification %s is already %s, not sending it again', notification.id, notification.status)
+                continue
+            update_fields = ['status', 'notifications_sent']
             try:
-                notification.save(update_fields=update_fields)
-            except Exception:
-                logger.exception('Error saving notification {} result.'.format(notification.id))
+                sent = notification.notification_template.send(notification.subject, notification.body)
+                notification.status = "successful"
+                notification.notifications_sent = sent
+                if job_id is not None:
+                    job_actual.log_lifecycle("notifications_sent")
+            except Exception as e:
+                logger.exception("Send Notification Failed {}".format(e))
+                notification.status = "failed"
+                notification.error = smart_str(e)
+                update_fields.append('error')
+            finally:
+                try:
+                    notification.save(update_fields=update_fields)
+                except Exception:
+                    logger.exception('Error saving notification {} result.'.format(notification.id))
+
+
+# A notification is sent by a background task. The request that creates it (the test of a notification template) runs on a web
+# node, and the message that starts the task is lost when no task node is listening yet, for example in the first seconds after a
+# restart. The notification then stays pending for ever. This task sends such notifications. It only looks at recent ones.
+# send_notifications makes sure that a notification is not sent twice when the normal message or another sweep is busy with it.
+PENDING_NOTIFICATION_GRACE = timedelta(minutes=2)
+PENDING_NOTIFICATION_MAX_AGE = timedelta(hours=1)
+
+
+@task(queue=get_task_queuename, timeout=1800, on_duplicate='discard')
+def send_pending_notifications():
+    current = now()
+    pending = list(
+        Notification.objects.filter(
+            status='pending',
+            created__gte=current - PENDING_NOTIFICATION_MAX_AGE,
+            created__lt=current - PENDING_NOTIFICATION_GRACE,
+        ).values_list('pk', flat=True)
+    )
+    if pending:
+        logger.warning('Sending %d notification(s) that were never picked up: %s', len(pending), pending)
+        send_notifications(pending)
 
 
 def events_processed_hook(unified_job):
