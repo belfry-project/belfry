@@ -47,7 +47,7 @@ from awx.main.models.rbac import (
 from awx.main.models import Team, Organization
 from awx.main.utils import encrypt_field
 from awx.main.utils.lazy_registry import LazyLoadDict
-from awx.main.utils.external_credentials import check_ambient_identity
+from awx.main.utils.external_credentials import guarded_lookup
 
 __all__ = ['Credential', 'CredentialType', 'CredentialInputSource', 'build_safe_env']
 
@@ -647,9 +647,7 @@ class CredentialInputSource(PrimordialModel):
                 if value is not None:
                     backend_kwargs[field['id']] = value
 
-        check_ambient_identity(self.source_credential.credential_type.namespace, backend_kwargs)
-
-        with set_environ(**settings.AWX_TASK_ENV):
+        with guarded_lookup(self.source_credential.credential_type.namespace, backend_kwargs), set_environ(**settings.AWX_TASK_ENV):
             return backend(**backend_kwargs)
 
     def get_absolute_url(self, request=None):

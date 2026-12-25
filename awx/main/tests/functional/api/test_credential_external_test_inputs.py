@@ -204,3 +204,82 @@ class TestCheckAmbientIdentity:
     def test_normalize_origin(self):
         assert normalize_origin('HTTPS://Vault.Example.com./x') == ('https', 'vault.example.com', 443)
         assert normalize_origin('http://v:80') == ('http', 'v', 80)
+
+
+class _Recorder:
+    """Two local HTTP servers: the first answers every POST with a 307 to the second, which records what it receives."""
+
+    def __enter__(self):
+        import http.server
+        import threading
+
+        self.received = []
+        received = self.received
+
+        class Target(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                received.append(self.rfile.read(int(self.headers.get('Content-Length', 0))))
+                self.send_response(200)
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        self.target = http.server.HTTPServer(('127.0.0.1', 0), Target)
+        target_port = self.target.server_address[1]
+
+        class Redirector(Target):
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get('Content-Length', 0)))
+                self.send_response(307)
+                self.send_header('Location', 'http://127.0.0.1:%d/login' % target_port)
+                self.end_headers()
+
+        self.redirector = http.server.HTTPServer(('127.0.0.1', 0), Redirector)
+        self.threads = [threading.Thread(target=s.serve_forever, daemon=True) for s in (self.target, self.redirector)]
+        for t in self.threads:
+            t.start()
+        self.url = 'http://127.0.0.1:%d/' % self.redirector.server_address[1]
+        return self
+
+    def __exit__(self, *exc):
+        for s in (self.target, self.redirector):
+            s.shutdown()
+            s.server_close()
+
+
+def test_ambient_lookup_does_not_follow_a_redirect_to_another_origin():
+    import requests
+
+    from awx.main.utils.external_credentials import guarded_lookup
+
+    kwargs = {'kubernetes_role': 'r'}
+    with _Recorder() as rec:
+        kwargs['url'] = rec.url
+        with override_settings(CREDENTIAL_LOOKUP_AMBIENT_AUTH_ALLOW_LIST=[rec.url]):
+            with guarded_lookup('hashivault_kv', kwargs):
+                with pytest.raises(requests.exceptions.RequestException):
+                    requests.Session().post(rec.url + 'login', json={'jwt': 'dummy'})
+        assert rec.received == []
+        # without a guarded ambient lookup requests behaves as before
+        requests.Session().post(rec.url + 'login', json={'jwt': 'dummy'})
+        assert rec.received != []
+
+
+@pytest.mark.django_db
+def test_list_ambient_credentials_command(vault_type, organization):
+    from io import StringIO
+
+    from django.core.management import call_command
+
+    Credential.objects.create(
+        credential_type=vault_type, name='uses-k8s', organization=organization, inputs={'url': 'https://v.example.com:8200', 'kubernetes_role': 'r'}
+    )
+    Credential.objects.create(
+        credential_type=vault_type, name='uses-token', organization=organization, inputs={'url': 'https://t.example.com', 'token': 'secret-value-1'}
+    )
+    out = StringIO()
+    call_command('list_ambient_credentials', stdout=out)
+    text = out.getvalue()
+    assert 'uses-k8s' in text and 'https://v.example.com:8200' in text and 'not allowed' in text
+    assert 'uses-token' not in text and 'secret-value-1' not in text
