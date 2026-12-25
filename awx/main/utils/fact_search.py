@@ -64,7 +64,7 @@ VERSION_OPERATORS = {'v' + k: v for k, v in NUMERIC_OPERATORS.items()}
 OPERATORS = frozenset(TEXT_OPERATORS) | frozenset(NUMERIC_OPERATORS) | frozenset(VERSION_OPERATORS) | {'in', 'isnull', 'exists'}
 
 # Patterns used in SQL (constants, passed as parameters).
-NUMBER_RE = r'^[-+]?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?$'
+NUMBER_RE = r'^[-+]?[0-9]{1,15}(\.[0-9]{1,15})?([eE][-+]?[0-9]{1,2})?$'
 VERSION_RE = r'^[0-9]{1,18}(\.[0-9]{1,18})*$'
 TRAILING_ZEROS_RE = r'(\.0+)+$'
 
