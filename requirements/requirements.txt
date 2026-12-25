@@ -539,7 +539,7 @@ smmap==5.0.2
     # via gitdb
 social-auth-app-django==5.4.1
     # via -r /awx_devel/requirements/requirements.in
-social-auth-core==5.2.0
+social-auth-core==6.2.0
     # via
     #   -r /awx_devel/requirements/requirements.in
     #   social-auth-app-django
