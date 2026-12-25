@@ -688,3 +688,19 @@ def test_bulk_job_launch_allows_jinja_extra_vars(organization, inventory, projec
             normal_user,
             expect=201,
         )
+
+
+@pytest.mark.django_db
+def test_bulk_job_launch_instance_group_needs_use(organization, inventory, project, post, user):
+    from awx.main.models import InstanceGroup
+
+    normal_user = user('normal_user', False)
+    organization.member_role.members.add(normal_user)
+    jt = JobTemplate.objects.create(name='my-jt', inventory=inventory, project=project, playbook='helloworld.yml', ask_instance_groups_on_launch=True)
+    jt.execute_role.members.add(normal_user)
+    ig = InstanceGroup.objects.create(name='restricted-group')
+    ig.read_role.members.add(normal_user)
+    data = {'name': 'Bulk Job Launch', 'jobs': [{'unified_job_template': jt.id, 'instance_groups': [ig.id]}]}
+    assert 'Instance Groups' in str(post(reverse('api:bulk_job_launch'), data, normal_user, expect=400).data)
+    ig.use_role.members.add(normal_user)
+    post(reverse('api:bulk_job_launch'), data, normal_user, expect=201)

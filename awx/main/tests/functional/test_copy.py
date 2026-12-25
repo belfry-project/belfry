@@ -41,6 +41,14 @@ def test_job_template_copy(
     for c in (credential, machine_credential, vault_credential):
         c.use_role.members.add(alice)
         c.save()
+    # the instance group of the template needs the use role as well
+    assert (
+        post(reverse('api:job_template_copy', kwargs={'pk': job_template_with_survey_passwords.pk}), {'name': 'new jt name alice'}, alice, expect=403).data[
+            'detail'
+        ]
+        == 'Insufficient access to Job Template instance groups.'
+    )
+    ig.use_role.members.add(alice)
     assert get(reverse('api:job_template_copy', kwargs={'pk': job_template_with_survey_passwords.pk}), alice, expect=200).data['can_copy'] is True
     jt_copy_pk_alice = post(
         reverse('api:job_template_copy', kwargs={'pk': job_template_with_survey_passwords.pk}), {'name': 'new jt name alice'}, alice, expect=201
@@ -358,3 +366,15 @@ def test_job_template_copy_rejects_unsafe_name(post, job_template, admin):
             expect=400,
         )
     assert 'name' in response.data
+
+
+@pytest.mark.django_db
+def test_inventory_copy_needs_use_of_instance_groups(inventory, post, get, alice, organization):
+    ig = InstanceGroup.objects.create(name='restricted-group')
+    inventory.instance_groups.add(ig)
+    inventory.admin_role.members.add(alice)
+    organization.admin_role.members.add(alice)
+    assert get(reverse('api:inventory_copy', kwargs={'pk': inventory.pk}), alice, expect=200).data['can_copy'] is False
+    post(reverse('api:inventory_copy', kwargs={'pk': inventory.pk}), {'name': 'copy without group access'}, alice, expect=403)
+    ig.use_role.members.add(alice)
+    assert get(reverse('api:inventory_copy', kwargs={'pk': inventory.pk}), alice, expect=200).data['can_copy'] is True
