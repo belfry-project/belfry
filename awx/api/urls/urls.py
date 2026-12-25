@@ -2,6 +2,7 @@
 # All Rights Reserved.
 
 from __future__ import absolute_import, unicode_literals
+from django.conf import settings
 from django.urls import include, re_path
 
 from awx.api.generics import LoggedLoginView, LoggedLogoutView
@@ -158,6 +159,8 @@ urlpatterns = [
     # the docs/, schema-related endpoints used to be listed here but now exposed by DAB api_documentation app
 ]
 
-from awx.api.urls.debug import urls as debug_urls
+# The scheduler debug views have no authentication: only mount them in a source checkout (development mode), never in a release.
+if settings.DYNACONF.is_development_mode:
+    from awx.api.urls.debug import urls as debug_urls
 
-urlpatterns += [re_path(r'^debug/', include(debug_urls))]
+    urlpatterns += [re_path(r'^debug/', include(debug_urls))]
