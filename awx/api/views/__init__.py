@@ -1783,21 +1783,12 @@ class OIDCCredentialTestMixin:
 
     @staticmethod
     def _extract_http_error_message(exc):
-        """Extract error message from HTTPError, checking response JSON and text."""
-        message = str(exc)
-        if not hasattr(exc, 'response') or exc.response is None:
-            return message
-
-        try:
-            error_data = exc.response.json()
-            if 'errors' in error_data and error_data['errors']:
-                return ', '.join(error_data['errors'])
-            if 'error' in error_data:
-                return error_data['error']
-        except (ValueError, KeyError):
-            if exc.response.text:
-                return exc.response.text
-        return message
+        """Status code only. The body of the answer is not returned (it would let a user read answers of any address); it is logged."""
+        response = getattr(exc, 'response', None)
+        if response is None:
+            return _('The server could not be reached.')
+        logger.info('Credential test: the server answered %s: %s', response.status_code, (response.text or '')[:500])
+        return _('The server answered with HTTP status %(code)s.') % {'code': response.status_code}
 
     @staticmethod
     def _extract_generic_error_message(exc):
