@@ -427,12 +427,16 @@ def test_bulk_host_delete_from_multiple_inv(organization, inventory, post, get, 
     hosts_ids_created = get_inventory_hosts(get, inventory.id, admin_user)
     hosts_ids_created += get_inventory_hosts(get, inv2.id, admin2_user)
 
-    expected_error = "Lack permissions to delete hosts from this inventory."
-    # try to delete ALL hosts with admin user of inventory 1.
-    for inv_name, invadmin in zip([inv2.name, inventory.name], [admin_user, admin2_user]):
-        bulk_host_delete_response = post(reverse('api:bulk_host_delete'), {'hosts': hosts_ids_created}, invadmin, expect=403).data
-        result_message = bulk_host_delete_response['inventories'][inv_name]
-        assert result_message == expected_error, f"deleted hosts without permission by user {invadmin}"
+    # try to delete ALL hosts with the admin of one inventory: the hosts of the other inventory are unreadable for them and
+    # are answered like hosts that do not exist, without naming their inventory
+    for own_hosts, other_hosts, invadmin in (
+        (hosts_ids_created[:num_hosts], hosts_ids_created[num_hosts:], admin_user),
+        (hosts_ids_created[num_hosts:], hosts_ids_created[:num_hosts], admin2_user),
+    ):
+        response = post(reverse('api:bulk_host_delete'), {'hosts': hosts_ids_created}, invadmin, expect=400).data
+        assert set(response['hosts']) == set(other_hosts), f"unexpected answer for user {invadmin}"
+        assert inventory.name not in str(response) and inv2.name not in str(response)
+    assert Host.objects.count() == 2 * num_hosts
 
 
 def setup_admin_users_list(organization, inventory, user):
@@ -704,3 +708,12 @@ def test_bulk_job_launch_instance_group_needs_use(organization, inventory, proje
     assert 'Instance Groups' in str(post(reverse('api:bulk_job_launch'), data, normal_user, expect=400).data)
     ig.use_role.members.add(normal_user)
     post(reverse('api:bulk_job_launch'), data, normal_user, expect=201)
+
+
+@pytest.mark.django_db
+def test_bulk_host_delete_does_not_name_inventories_of_unreadable_hosts(organization, inventory, post, user):
+    outsider = user('outsider', False)
+    host = Host.objects.create(name='secret-host', inventory=inventory)
+    response = post(reverse('api:bulk_host_delete'), {'hosts': [host.id]}, outsider, expect=400).data
+    assert str(inventory.name) not in str(response) and 'secret-host' not in str(response)
+    assert Host.objects.filter(pk=host.pk).exists()
