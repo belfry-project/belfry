@@ -12,12 +12,12 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django_guid import get_guid
 from django.utils.functional import cached_property
-from django.db import connections
+from django.db import DatabaseError, InterfaceError, connections
 
 # AWX
 from awx.main.redact import UriCleaner
 from awx.main.constants import MINIMAL_EVENTS, ANSIBLE_RUNNER_NEEDS_UPDATE_MESSAGE
-from awx.main.utils.update_model import update_model
+from awx.main.utils.update_model import update_model, wait_for_database
 from awx.main.queue import CallbackQueueDispatcher
 
 logger = logging.getLogger('awx.main.tasks.callback')
@@ -44,6 +44,9 @@ def collect_queries(query_file_contents) -> dict:
 
 
 COLLECTION_FILENAME = "ansible_data.json"
+
+# job_explanation of a job whose end could not be processed completely because the database was not available
+DATABASE_UNAVAILABLE_AT_END = 'The database was not available when the job ended, so not everything about this job could be saved.'
 
 
 def try_load_query_file(artifact_dir) -> Tuple[bool, Optional[dict]]:
@@ -329,6 +332,43 @@ class RunnerCallback:
                 if field_value:
                     self.delay_update(**{field_name: field_value})
 
+    @staticmethod
+    def _create_event_queries(collections_info):
+        for collection, data in collections_info.items():
+            version = data['version']
+            event_query = data['host_query']
+            instance = EventQuery(fqcn=collection, collection_version=version, event_query=event_query)
+            try:
+                instance.validate_unique()
+                instance.save()
+
+                logger.info(f"event query for collection {collection}, version {version} created")
+            except ValidationError as e:
+                logger.info(e)
+
+    def _save_event_queries(self, collections_info):
+        """Save the event queries of the collections the job used.
+
+        This runs when the job has ended, and the database may be unreachable at that moment. The result of the job is
+        already known then (it comes from the worker), and it must not be lost or changed because of this: an error
+        from the database is never raised from here. Saving the event queries can be repeated safely (existing rows
+        are skipped), so it waits for the database and tries once more. When that fails too, the job keeps its
+        result and job_explanation says what could not be saved.
+        """
+        try:
+            self._create_event_queries(collections_info)
+            return
+        except (DatabaseError, InterfaceError):
+            logger.warning('Database not available while saving event queries at the end of the job, waiting for it', exc_info=True)
+        try:
+            if wait_for_database(settings.DISPATCHER_DB_FINAL_UPDATE_TOLERANCE):
+                self._create_event_queries(collections_info)
+                return
+        except (DatabaseError, InterfaceError, RuntimeError):
+            # RuntimeError: an abort signal arrived while waiting
+            logger.exception('Event queries could not be saved at the end of the job')
+        self.delay_update(job_explanation=DATABASE_UNAVAILABLE_AT_END)
+
     def artifacts_handler(self, artifact_dir):
         success, query_file_contents = try_load_query_file(artifact_dir)
         if success:
@@ -344,18 +384,7 @@ class RunnerCallback:
 
             if settings.INDIRECT_NODE_COUNTING_ENABLED:
                 self.delay_update(event_queries_processed=False)
-                collections_info = collect_queries(query_file_contents)
-                for collection, data in collections_info.items():
-                    version = data['version']
-                    event_query = data['host_query']
-                    instance = EventQuery(fqcn=collection, collection_version=version, event_query=event_query)
-                    try:
-                        instance.validate_unique()
-                        instance.save()
-
-                        logger.info(f"event query for collection {collection}, version {version} created")
-                    except ValidationError as e:
-                        logger.info(e)
+                self._save_event_queries(collect_queries(query_file_contents))
 
         self.artifacts_processed = True
 

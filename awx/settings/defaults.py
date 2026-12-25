@@ -246,6 +246,11 @@ JOB_EVENT_CALLBACK_BUFFER_SIZE = 1000
 # writes in memory before flushing via JobEvent.objects.bulk_create()
 JOB_EVENT_BUFFER_SECONDS = 1
 
+# How long a callback receiver worker keeps job events it can not save because the database is not available.
+# It tries again every few seconds. After this time the events it holds are dropped, so that the worker does not
+# hold on to them for ever.
+JOB_EVENT_DB_OUTAGE_TOLERANCE = 600
+
 # The interval at which callback receiver statistics should be
 # recorded
 JOB_EVENT_STATISTICS_INTERVAL = 5
