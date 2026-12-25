@@ -267,6 +267,12 @@ class TestAuditTrail:
         assert json.loads(updated.changes)['changes'] == {'scope': ['write', 'read']}
         assert json.loads(deleted.changes)['scope'] == 'read'
 
+    def test_token_created_with_a_token_says_so(self, alice):
+        plain, _data = create_token(alice, scope='write')
+        response = api(token=plain).post('/api/v2/tokens/', dict(scope='write'))
+        assert response.status_code == 201, response.data
+        assert json.loads(self.entries()[-1].changes)['authenticated_with'] == 'token'
+
     def test_superuser_revoking_shows_who_and_for_whom(self, alice, admin):
         _plain, data = create_token(alice)
         assert api(admin).delete(f'/api/v2/tokens/{data["id"]}/').status_code == 204
