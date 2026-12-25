@@ -8,7 +8,11 @@ Two rules, used by the credential test endpoint and by lookups during jobs:
   administrator listed in ``CREDENTIAL_LOOKUP_AMBIENT_AUTH_ALLOW_LIST`` (``check_ambient_identity``).
 """
 
+import threading
+from contextlib import contextmanager
 from urllib.parse import urlsplit
+
+import requests
 
 from django.conf import settings
 from django.utils.translation import gettext_lazy as _
@@ -16,6 +20,8 @@ from rest_framework.exceptions import ParseError, PermissionDenied
 
 __all__ = [
     'AmbientIdentityNotAllowed',
+    'guarded_lookup',
+    'allowed_origins',
     'ambient_identity_description',
     'check_ambient_identity',
     'normalize_origin',
@@ -54,7 +60,7 @@ def normalize_origin(value):
     return (scheme, host.lower().rstrip('.'), port if port is not None else _DEFAULT_PORTS[scheme])
 
 
-def _allowed_origins():
+def allowed_origins():
     origins = set()
     for entry in getattr(settings, 'CREDENTIAL_LOOKUP_AMBIENT_AUTH_ALLOW_LIST', None) or []:
         origin = normalize_origin(entry)
@@ -106,7 +112,7 @@ def check_ambient_identity(namespace, backend_kwargs):
         return
     url = backend_kwargs.get('url')
     origin = normalize_origin(url)
-    if origin is not None and origin in _allowed_origins():
+    if origin is not None and origin in allowed_origins():
         return
     shown = '{}://{}:{}'.format(*origin) if origin is not None else _('an address that is not a plain http(s) URL')
     raise AmbientIdentityNotAllowed(
@@ -181,3 +187,41 @@ def prepare_test_inputs(credential, request_inputs, request_metadata, can_change
 
     backend_kwargs.update(request_metadata)
     return backend_kwargs
+
+
+_state = threading.local()
+_original_rebuild_auth = requests.Session.rebuild_auth
+
+
+def _rebuild_auth_same_origin_only(self, prepared_request, response):
+    # requests calls this for every redirect it follows, after the new URL is set on prepared_request. It keeps the body of a 307/308
+    # redirect and does not strip custom headers (such as X-Vault-Token), so a redirect to another origin would carry the secret along.
+    if getattr(_state, 'active', False):
+        new_origin = normalize_origin(prepared_request.url)
+        old_origin = normalize_origin(response.request.url)
+        if new_origin is None or new_origin != old_origin:
+            raise requests.exceptions.RequestException(
+                'The server answered with a redirect to another address. Lookups that use the identity of Belfry do not follow it.'
+            )
+    return _original_rebuild_auth(self, prepared_request, response)
+
+
+@contextmanager
+def guarded_lookup(namespace, backend_kwargs):
+    """Wrap the call of a lookup backend.
+
+    Refuses a lookup that would use the identity of the Belfry pod for an address that is not allowed, and while such a lookup runs
+    no redirect to another origin is followed (the login request carries the service account token).
+    """
+    check_ambient_identity(namespace, backend_kwargs)
+    if ambient_identity_description(namespace, backend_kwargs) is None:
+        yield
+        return
+    if requests.Session.rebuild_auth is not _rebuild_auth_same_origin_only:
+        requests.Session.rebuild_auth = _rebuild_auth_same_origin_only
+    previous = getattr(_state, 'active', False)
+    _state.active = True
+    try:
+        yield
+    finally:
+        _state.active = previous

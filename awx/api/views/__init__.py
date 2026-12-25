@@ -104,7 +104,7 @@ from awx.main.utils import (
     ignore_inventory_computed_fields,
 )
 from awx.main.utils.encryption import encrypt_value
-from awx.main.utils.external_credentials import RESERVED_METADATA_KEYS, check_ambient_identity, prepare_test_inputs
+from awx.main.utils.external_credentials import RESERVED_METADATA_KEYS, guarded_lookup, prepare_test_inputs
 from awx.main.utils.api_tokens import record_token_activity
 from awx.main.utils.filters import SmartFilter
 from awx.main.utils.plugins import compute_cloud_inventory_sources
@@ -1769,8 +1769,7 @@ class OIDCCredentialTestMixin:
     def _call_backend_with_error_handling(self, plugin, backend_kwargs, response_body, namespace=None):
         """Call credential backend and handle errors."""
         try:
-            check_ambient_identity(namespace, backend_kwargs)
-            with set_environ(**settings.AWX_TASK_ENV):
+            with guarded_lookup(namespace, backend_kwargs), set_environ(**settings.AWX_TASK_ENV):
                 plugin.backend(**backend_kwargs)
                 return Response(response_body, status=status.HTTP_202_ACCEPTED)
         except requests.exceptions.HTTPError as exc:
