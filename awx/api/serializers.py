@@ -108,6 +108,7 @@ from awx.main.models import (
     WorkflowJobTemplateNode,
     StdoutMaxBytesExceeded,
 )
+from awx.main.models.schedules import NeverMatchingRule
 from awx.main.models.base import VERBOSITY_CHOICES, NEW_JOB_TYPE_CHOICES
 from awx.main.models.rbac import role_summary_fields_generator, give_creator_permissions, get_role_codenames, to_permissions, get_role_from_object_role
 from awx.main.fields import ImplicitRoleField
@@ -5961,9 +5962,9 @@ class SchedulePreviewSerializer(BaseSerializer):
     def validate_rrule(self, value):
         rrule_value = value
         by_day_with_numeric_prefix = r".*?BYDAY[\:\=][0-9]+[a-zA-Z]{2}"
-        match_multiple_dtstart = re.findall(r".*?(DTSTART(;[^:]+)?\:[0-9]+T[0-9]+Z?)", rrule_value)
-        match_native_dtstart = re.findall(r".*?(DTSTART:[0-9]+T[0-9]+) ", rrule_value)
-        match_multiple_rrule = re.findall(r".*?(RULE\:[^\s]*)", rrule_value)
+        match_multiple_dtstart = re.findall(r".*?(DTSTART(;[^:]+)?\:[0-9]+T[0-9]+Z?)", rrule_value, flags=re.IGNORECASE)
+        match_native_dtstart = re.findall(r".*?(DTSTART:[0-9]+T[0-9]+) ", rrule_value, flags=re.IGNORECASE)
+        match_multiple_rrule = re.findall(r".*?(RULE\:[^\s]*)", rrule_value, flags=re.IGNORECASE)
         errors = []
         if not len(match_multiple_dtstart):
             errors.append(_('Valid DTSTART required in rrule. Value should start with: DTSTART:YYYYMMDDTHHMMSSZ'))
@@ -5981,23 +5982,26 @@ class SchedulePreviewSerializer(BaseSerializer):
             if 'interval' not in a_rule.lower():
                 errors.append("{0}: {1}".format(_('INTERVAL required in rrule'), a_rule))
             else:
-                match_interval = re.match(r".*?INTERVAL=([0-9]+)", a_rule)
+                match_interval = re.match(r".*?INTERVAL=([0-9]+)", a_rule, flags=re.IGNORECASE)
                 if match_interval and int(match_interval.group(1)) < 1:
                     errors.append("{0}: {1}".format(_("INTERVAL must be a positive integer"), a_rule))
             if 'secondly' in a_rule.lower():
                 errors.append("{0}: {1}".format(_('SECONDLY is not supported'), a_rule))
-            if re.match(by_day_with_numeric_prefix, a_rule):
+            if re.match(by_day_with_numeric_prefix, a_rule, flags=re.IGNORECASE):
                 errors.append("{0}: {1}".format(_("BYDAY with numeric prefix not supported"), a_rule))
-            if 'COUNT' in a_rule and 'UNTIL' in a_rule:
+            if 'count' in a_rule.lower() and 'until' in a_rule.lower():
                 errors.append("{0}: {1}".format(_("RRULE may not contain both COUNT and UNTIL"), a_rule))
-            match_count = re.match(r".*?(COUNT\=[0-9]+)", a_rule)
+            match_count = re.match(r".*?(COUNT\=[0-9]+)", a_rule, flags=re.IGNORECASE)
             if match_count:
                 count_val = match_count.groups()[0].strip().split("=")
                 if int(count_val[1]) > 999:
                     errors.append("{0}: {1}".format(_("COUNT > 999 is unsupported"), a_rule))
 
         try:
-            Schedule.rrulestr(rrule_value)
+            ruleset = Schedule.rrulestr(rrule_value)
+            for a_rule in ruleset._rrule:
+                if isinstance(a_rule, NeverMatchingRule):
+                    errors.append("{0}: {1}".format(_("This rule never matches a date (for example 30 February or 31 April)"), str(a_rule).split('\n')[-1]))
         except Exception as e:
             import traceback
 
