@@ -68,3 +68,26 @@ def test_a_body_that_is_not_valid_json_fails_with_the_reason_and_sends_nothing(o
     assert n.status == 'failed' and n.notifications_sent == 0
     assert 'not valid JSON' in n.error and 'line 1 column' in n.error and 'tojson' in n.error
     assert received == []
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('code', [302, 304, 400, 500])
+def test_a_destination_that_does_not_accept_the_message_fails_the_notification_with_the_code(organization, destination, code):
+    url, received, answer = destination
+    answer['code'] = code
+    n = pending_webhook(organization, url, '{"text": "x"}')
+    send_notifications([n.pk])
+    n.refresh_from_db()
+    assert n.status == 'failed' and n.notifications_sent == 0
+    assert f'Error sending webhook notification: {code}' in n.error or f'received a {code} redirect to a blank URL' in n.error
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('code', [200, 204, 299])
+def test_a_destination_that_accepts_the_message_gets_a_successful_notification(organization, destination, code):
+    url, received, answer = destination
+    answer['code'] = code
+    n = pending_webhook(organization, url, '{"text": "x"}')
+    send_notifications([n.pk])
+    n.refresh_from_db()
+    assert (n.status, n.notifications_sent) == ('successful', 1)
