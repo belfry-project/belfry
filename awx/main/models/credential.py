@@ -162,7 +162,15 @@ class Credential(PasswordFieldsModel, CommonModelNameNotUnique):
         return self.credential_type.kind == 'ssh' and self.inputs.get('password') == 'ASK'
 
     @property
+    def ssh_key_is_linked(self):
+        """The SSH key comes from an external vault. Reading it means a lookup (slow, and it fails when the vault is down)."""
+        return 'ssh_key_data' in self.dynamic_input_fields
+
+    @property
     def has_encrypted_ssh_key_data(self):
+        """Does the SSH key have a passphrase? False when it is not known: a key from a vault is not looked up here, only when a job runs."""
+        if self.ssh_key_is_linked:
+            return False
         try:
             ssh_key_data = self.get_input('ssh_key_data')
         except AttributeError:
@@ -180,6 +188,9 @@ class Credential(PasswordFieldsModel, CommonModelNameNotUnique):
     @property
     def needs_ssh_key_unlock(self):
         if self.credential_type.kind == 'ssh' and self.inputs.get('ssh_key_unlock') in ('ASK', ''):
+            if self.ssh_key_is_linked:
+                # It is not known if the key has a passphrase: "prompt on launch" is asked as it was set, nothing is asked when it was left empty.
+                return self.inputs.get('ssh_key_unlock') == 'ASK'
             return self.has_encrypted_ssh_key_data
         return False
 
