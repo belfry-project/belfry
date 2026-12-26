@@ -194,9 +194,8 @@ def test_irc_tls_handshake_times_out(silent_server):
     assert_failed_in_time(lambda: backend.send_messages([message]), forbidden=('pw',))
 
 
-def test_irc_without_welcome_is_a_failure(silent_server, monkeypatch):
+def test_irc_without_welcome_is_a_failure(silent_server):
     """The server accepts the connection and never welcomes the client: this used to end as successful, with 0 sent."""
-    monkeypatch.setattr(irc_backend, 'DELIVERY_TIMEOUT', 2)
     backend = irc_backend.IrcBackend('127.0.0.1', silent_server, 'nick', '', False)
     message = SimpleNamespace(subject='subject', recipients=lambda: ['someone'])
     error = assert_failed_in_time(lambda: backend.send_messages([message]))
@@ -251,3 +250,13 @@ def test_slack_recipient_with_more_commas_does_not_crash(monkeypatch, recipient)
     assert backend.send_messages([message]) == 1
     assert posted[0]['channel'] == 'C123'
     assert posted[0]['thread_ts'] == recipient.split(',', 1)[1]
+
+
+def test_irc_keeps_to_the_send_timeout_of_the_setting(silent_server, settings):
+    """The whole send, the wait for the welcome of the server included, takes the time of NOTIFICATION_SEND_TIMEOUT, not a fixed minute."""
+    settings.NOTIFICATION_SEND_TIMEOUT = 3
+    backend = irc_backend.IrcBackend('127.0.0.1', silent_server, 'nick', '', False)
+    message = SimpleNamespace(subject='subject', recipients=lambda: ['someone'])
+    seconds, error = send_bounded(lambda: backend.send_messages([message]), bound=8)
+    assert error is not None and 'not delivered' in str(error)
+    assert 2.5 < seconds < 5
