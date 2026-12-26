@@ -1690,6 +1690,8 @@ class RunProjectUpdate(BaseTask):
                 'scm_url': scm_url,
                 'scm_branch': scm_branch,
                 'scm_clean': project_update.scm_clean,
+                # false when a job only moves the project to the revision of an earlier update: that revision is used even if the remote no longer has it
+                'scm_strict_ref': not (project_update.job_type == 'run' and not project_update.branch_override),
                 'scm_track_submodules': project_update.scm_track_submodules,
                 'roles_enabled': galaxy_creds_are_defined and settings.AWX_ROLES_ENABLED,
                 'collections_enabled': galaxy_creds_are_defined and settings.AWX_COLLECTIONS_ENABLED,
