@@ -127,7 +127,9 @@ class DeleteMeta:
         with connection.cursor() as cursor:
             query = "SELECT inhrelid::regclass::text AS child FROM pg_catalog.pg_inherits"
             query += f" WHERE inhparent = '{tbl_name}'::regclass"
-            query += f" AND TO_TIMESTAMP(LTRIM(inhrelid::regclass::text, '{tbl_name}_'), 'YYYYMMDD_HH24') < '{self.cutoff}'"
+            # A partition holds one whole hour: it may only go when that hour ends before the cut-off,
+            # otherwise the events of jobs kept from the hour of the cut-off would be lost with it.
+            query += f" AND TO_TIMESTAMP(LTRIM(inhrelid::regclass::text, '{tbl_name}_'), 'YYYYMMDD_HH24') + INTERVAL '1 hour' <= '{self.cutoff}'"
             query += " ORDER BY inhrelid::regclass::text"
 
             cursor.execute(query)
