@@ -135,6 +135,10 @@ class HostManager(models.Manager.from_queryset(HostLatestSummaryQuerySet)):
 
         if hasattr(self, 'instance') and hasattr(self.instance, 'host_filter') and hasattr(self.instance, 'kind'):
             if self.instance.kind == 'smart' and self.instance.host_filter is not None:
+                if '\x00' in self.instance.host_filter:
+                    # saved before such a filter was refused: it cannot be evaluated, so no host matches; jobs and updates go on
+                    logger.warning('Smart inventory %s has a host_filter with a NUL character, no hosts match', self.instance.pk)
+                    return qs.none()
                 q = SmartFilter.query_from_string(self.instance.host_filter)
                 if self.instance.organization_id:
                     q = q.filter(inventory__organization=self.instance.organization_id)

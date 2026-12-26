@@ -332,6 +332,10 @@ class SmartFilter(object):
         filter_string_raw = filter_string
         filter_string = str(filter_string)
 
+        if '\x00' in filter_string:
+            # PostgreSQL cannot store or compare text with a NUL character
+            raise RuntimeError("Invalid query %s: a NUL character is not allowed" % filter_string_raw.replace('\x00', '\\x00'))
+
         unquoted = pp.CharsNotIn('()= \t\r\n"')
         unquoted.skipWhitespace = True
         quoted = pp.QuotedString('"', esc_char='\\', unquote_results=False)

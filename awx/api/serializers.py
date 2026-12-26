@@ -1949,6 +1949,8 @@ class InventorySerializer(CleanTextMixin, LabelsListMixin, BaseSerializerWithVar
 
     def validate_host_filter(self, host_filter):
         if host_filter:
+            if '\x00' in urllib.parse.unquote(host_filter):
+                raise serializers.ValidationError(_('host_filter cannot contain a NUL character.'))
             try:
                 for match in models.JSONField.get_lookups().keys():
                     if match == 'exact' or match in fact_search.OPERATORS:
