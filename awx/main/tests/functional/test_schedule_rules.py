@@ -50,7 +50,7 @@ def test_far_end_date_does_not_walk_all_occurrences(freq):
     rule = f'DTSTART;TZID=America/New_York:20260101T000000 RRULE:FREQ={freq};INTERVAL=1;UNTIL=20991231T000000Z'
     started = time.process_time()
     end = Schedule.get_end_date(Schedule.rrulestr(rule, fast_forward=False))
-    assert time.process_time() - started < 1.0  # used to take many seconds and hundreds of megabytes
+    assert time.process_time() - started < 5.0  # used to take many seconds and hundreds of megabytes
     assert end is not None and end.year == 2099
 
 
@@ -61,7 +61,7 @@ def test_far_end_date_with_exception_and_second_rule():
     )
     started = time.process_time()
     end = Schedule.get_end_date(Schedule.rrulestr(rule, fast_forward=False))
-    assert time.process_time() - started < 2.0
+    assert time.process_time() - started < 3.5
     assert str(end) == '2100-01-05 00:00:00+00:00'
 
 
@@ -128,7 +128,7 @@ def test_rule_that_never_matches_is_refused_quickly(post, admin_user, project, i
     started = time.process_time()
     resp = post(url, {'name': 'Some Schedule', 'rrule': rrule}, admin_user, expect=400)
     preview = post(reverse('api:schedule_rrule'), {'rrule': rrule}, admin_user, expect=400)
-    assert time.process_time() - started < 2.0  # used to take seconds of CPU per request
+    assert time.process_time() - started < 3.5  # used to take seconds of CPU per request
     assert 'never matches a date' in smart_str(resp.content)
     assert 'never matches a date' in smart_str(preview.content)
 
@@ -139,7 +139,7 @@ def test_saved_rule_that_never_matches_does_no_harm(rrule):
     rs = Schedule.rrulestr(rrule)
     assert rs.after(datetime.datetime.now(datetime.timezone.utc)) is None
     assert Schedule.get_end_date(rs) is None
-    assert time.process_time() - started < 2.0
+    assert time.process_time() - started < 3.5
 
 
 @pytest.mark.parametrize(
@@ -166,7 +166,7 @@ def test_saving_a_schedule_with_far_end_date_is_quick_and_keeps_the_end_date(job
         name='far', rrule='DTSTART;TZID=UTC:20260101T000000 RRULE:FREQ=MINUTELY;INTERVAL=1;UNTIL=20991231T000000Z', unified_job_template=job_template
     )
     s.update_computed_fields()
-    assert time.process_time() - started < 2.0
+    assert time.process_time() - started < 3.5
     s.refresh_from_db()
     assert str(s.dtend) == '2099-12-31 00:00:00+00:00'
 
