@@ -1186,7 +1186,7 @@ def csrf_trusted_origins_validate(serializer, attrs):
     return attrs
 
 
-register_validate('system', csrf_trusted_origins_validate)
+register_validate('system', csrf_trusted_origins_validate, only_changed=True)
 
 
 # A host name as it is used inside a network: one or more labels (letters, digits, hyphen, underscore), so vm1 and host_1.example.com
@@ -1212,7 +1212,7 @@ def notification_ip_allow_list_validate(serializer, attrs):
     return attrs
 
 
-register_validate('system', notification_ip_allow_list_validate)
+register_validate('system', notification_ip_allow_list_validate, only_changed=True)
 
 
 def credential_lookup_ambient_auth_validate(serializer, attrs):
@@ -1227,7 +1227,7 @@ def credential_lookup_ambient_auth_validate(serializer, attrs):
     return attrs
 
 
-register_validate('system', credential_lookup_ambient_auth_validate)
+register_validate('system', credential_lookup_ambient_auth_validate, only_changed=True)
 
 
 register(

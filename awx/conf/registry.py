@@ -60,8 +60,18 @@ class SettingsRegistry(object):
         for dependent_settings in self._dependent_settings.values():
             dependent_settings.discard(setting)
 
-    def register_validate(self, category_slug, func):
-        self._validate_registry[category_slug] = func
+    def register_validate(self, category_slug, func, only_changed=False):
+        """Add a validator for a category. All validators of a category run, in the order they were registered.
+
+        With only_changed the validator only gets the settings that are in the request and differ from the saved value, so an old
+        saved value that is not valid (any more) never blocks saving another setting.
+        """
+        entries = self._validate_registry.setdefault(category_slug, [])
+        for position, entry in enumerate(entries):
+            if entry[0] is func:  # registered again: same place, no second run
+                entries[position] = (func, only_changed)
+                return
+        entries.append((func, only_changed))
 
     def unregister_validate(self, category_slug):
         self._validate_registry.pop(category_slug, None)
@@ -101,7 +111,25 @@ class SettingsRegistry(object):
         return setting_names
 
     def get_registered_validate_func(self, category_slug):
-        return self._validate_registry.get(category_slug, None)
+        """The validator of a category: the function itself when there is one, a function that runs all of them when there are several."""
+        entries = self.get_registered_validate_entries(category_slug)
+        if not entries:
+            return None
+        if len(entries) == 1:
+            return entries[0][0]
+
+        def chained(serializer, attrs):
+            for func, _only_changed in entries:
+                attrs = func(serializer, attrs)
+            return attrs
+
+        return chained
+
+    def get_registered_validate_entries(self, category_slug=None):
+        """The (function, only_changed) pairs of a category, or of all categories when none is given."""
+        if category_slug is None:
+            return [entry for entries in self._validate_registry.values() for entry in entries]
+        return list(self._validate_registry.get(category_slug, []))
 
     def is_setting_encrypted(self, setting):
         return bool(self._registry.get(setting, {}).get('encrypted', False))

@@ -81,6 +81,9 @@ class _SettingSingletonFakeModel:
     _meta = _SettingSingletonFakeOpts()
 
 
+_NOT_SAVED = object()
+
+
 class SettingSingletonSerializer(PlainSerializerCleanTextMixin, serializers.Serializer):
     """Present a group of settings (by category) as a single object.
 
@@ -112,18 +115,25 @@ class SettingSingletonSerializer(PlainSerializerCleanTextMixin, serializers.Seri
         assert instance is None or not hasattr(instance, 'pk')
         super(SettingSingletonSerializer, self).__init__(instance, data, **kwargs)
 
+    def _differs_from_saved(self, key, value):
+        saved = getattr(self.instance, key, _NOT_SAVED) if self.instance is not None else _NOT_SAVED
+        return saved is _NOT_SAVED or saved != value
+
     def validate(self, attrs):
         try:
             category_slug = self.context['view'].kwargs.get('category_slug', 'all')
         except (KeyError, AttributeError):
             category_slug = ''
         if self.context['view'].kwargs.get('category_slug', '') == 'all':
-            for validate_func in settings_registry._validate_registry.values():
-                attrs = validate_func(self, attrs)
+            entries = settings_registry.get_registered_validate_entries()
         else:
-            custom_validate = settings_registry.get_registered_validate_func(category_slug)
-            if custom_validate:
-                attrs = custom_validate(self, attrs)
+            entries = settings_registry.get_registered_validate_entries(category_slug)
+        for validate_func, only_changed in entries:
+            if only_changed:
+                changed = {key: value for key, value in attrs.items() if self._differs_from_saved(key, value)}
+                attrs = {**attrs, **validate_func(self, changed)}
+            else:
+                attrs = validate_func(self, attrs)
         # Chain into CleanTextMixin (via PlainSerializerCleanTextMixin).
         return super().validate(attrs)
 

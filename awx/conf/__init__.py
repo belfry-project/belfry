@@ -12,8 +12,8 @@ def register(setting, **kwargs):
     settings_registry.register(setting, **kwargs)
 
 
-def register_validate(category, func):
-    settings_registry.register_validate(category, func)
+def register_validate(category, func, only_changed=False):
+    settings_registry.register_validate(category, func, only_changed=only_changed)
 
 
 def autodiscover():
