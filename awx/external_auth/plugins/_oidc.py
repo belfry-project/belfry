@@ -9,6 +9,7 @@ Differences from the social-core / library implementation, on purpose:
 """
 
 import logging
+import math
 import time
 
 import jwt
@@ -83,7 +84,19 @@ class OIDCLoginPlugin(ExternalLoginMixin, OpenIdConnectAuth, AbstractAuthenticat
     STATE_PARAMETER = True
     REDIRECT_STATE = False
     VALIDATE_AT_HASH = True
-    JWT_DECODE_OPTIONS = {'verify_signature': True, 'verify_exp': True, 'verify_aud': True, 'verify_iss': True, 'require': ['exp', 'iat', 'iss', 'aud', 'sub']}
+    # nbf and iat are checked in validate_temporal_claims (with CLOCK_SKEW), not by the JWT library. exp is checked by the library
+    # with its own small tolerance (JWT_LEEWAY, 1 second); that is not widened.
+    JWT_DECODE_OPTIONS = {
+        'verify_signature': True,
+        'verify_exp': True,
+        'verify_nbf': False,
+        'verify_iat': False,
+        'verify_aud': True,
+        'verify_iss': True,
+        'require': ['exp', 'iat', 'iss', 'aud', 'sub'],
+    }
+    # How far the clock of the identity provider may be ahead of ours for nbf and iat (seconds). SAML has the same 60 seconds.
+    CLOCK_SKEW = 60
     DEFAULT_SCOPE = ['openid', 'profile', 'email']
     ID_TOKEN_MAX_AGE = 600
     USERINFO = True  # call the userinfo endpoint and merge it (the ID token still decides the identity)
@@ -161,6 +174,21 @@ class OIDCLoginPlugin(ExternalLoginMixin, OpenIdConnectAuth, AbstractAuthenticat
     def get_code_verifier(self):
         entry = getattr(self, '_finishing_login', None)
         return entry['verifier'] if entry else None
+
+    @staticmethod
+    def _is_time(value):
+        return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+    def validate_temporal_claims(self, id_token):
+        """nbf and iat may be at most CLOCK_SKEW seconds ahead of our clock. The maximum age of a token counts from iat as before."""
+        now = time.time()
+        if 'nbf' in id_token and (not self._is_time(id_token['nbf']) or now + self.CLOCK_SKEW < id_token['nbf']):
+            raise AuthTokenError(self, 'Incorrect id_token: nbf')
+        iat = id_token.get('iat')
+        if not self._is_time(iat) or now + self.CLOCK_SKEW < iat:
+            raise AuthTokenError(self, 'Incorrect id_token: iat')
+        if now > iat + self.setting('ID_TOKEN_MAX_AGE', self.ID_TOKEN_MAX_AGE):
+            raise AuthTokenError(self, 'Incorrect id_token: iat')
 
     def validate_claims(self, id_token):
         """The ID token must carry the nonce of THIS login, once."""
