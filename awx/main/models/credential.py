@@ -52,7 +52,14 @@ from awx.main.models.rbac import (
 from awx.main.models import Team, Organization
 from awx.main.utils import encrypt_field
 from awx.main.utils.lazy_registry import LazyLoadDict
-from awx.main.utils.external_credentials import AmbientIdentityNotAllowed, CredentialLookupError, guarded_lookup, lookup_deadline, lookup_time_limit
+from awx.main.utils.external_credentials import (
+    AmbientIdentityNotAllowed,
+    CredentialLookupError,
+    guarded_lookup,
+    lookup_deadline,
+    lookup_time_limit,
+    normalize_azure_kv_plugin,
+)
 
 __all__ = ['Credential', 'CredentialType', 'CredentialInputSource', 'build_safe_env']
 
@@ -734,6 +741,8 @@ def load_credentials():
             continue
 
         plugin = ep.load()
+        if ns == 'azure_kv':
+            normalize_azure_kv_plugin(plugin)
         CredentialType.load_plugin(ns, plugin)
 
 
