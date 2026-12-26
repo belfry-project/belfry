@@ -8,6 +8,7 @@ Two rules, used by the credential test endpoint and by lookups during jobs:
   administrator listed in ``CREDENTIAL_LOOKUP_AMBIENT_AUTH_ALLOW_LIST`` (``check_ambient_identity``).
 """
 
+import os
 import threading
 import time
 from contextlib import contextmanager
@@ -25,6 +26,8 @@ __all__ = [
     'lookup_deadline',
     'lookup_time_limit',
     'guarded_lookup',
+    'azure_authority',
+    'normalize_azure_kv_plugin',
     'allowed_origins',
     'ambient_identity_description',
     'check_ambient_identity',
@@ -210,25 +213,79 @@ def _rebuild_auth_same_origin_only(self, prepared_request, response):
     return _original_rebuild_auth(self, prepared_request, response)
 
 
+def azure_authority(cloud_name):
+    """The login address of an Azure cloud (the choices of the field "Cloud Environment"), or None for the public cloud and unknown names."""
+    from awx_plugins.credentials import azure_kv
+
+    if not cloud_name or cloud_name == azure_kv.default_cloud.name:
+        return None
+    for cloud in azure_kv.clouds:
+        if cloud.name == cloud_name:
+            return cloud.endpoints.active_directory
+    return None
+
+
+def normalize_azure_kv_plugin(plugin):
+    """The plugin lists the clouds from a set: their order differs per process, and the first one is what an empty field means.
+    The public cloud is first and the others are sorted."""
+    for field in plugin.inputs.get('fields', []):
+        if field.get('id') == 'cloud_name' and field.get('choices'):
+            default = field.get('default')
+            field['choices'] = sorted(field['choices'], key=lambda name: (name != default, name))
+
+
+_original_initialize_credential = None
+
+
+def _initialize_credential_for_cloud(tenant='', client='', secret=''):
+    # The plugin builds its credential without the field "Cloud Environment", so it always logs in at the public cloud (or at the
+    # address of the environment variable AZURE_AUTHORITY_HOST). The cloud of the lookup that runs in this thread is added here; other
+    # threads and the process environment are not touched. A value of AZURE_AUTHORITY_HOST that an administrator set (also through
+    # AWX_TASK_ENV) is kept.
+    authority = getattr(_state, 'azure_authority', None)
+    if authority and all((tenant, client, secret)) and not os.environ.get('AZURE_AUTHORITY_HOST'):
+        from azure.identity import ClientSecretCredential
+
+        return ClientSecretCredential(tenant_id=tenant, client_id=client, client_secret=secret, authority=authority)
+    return _original_initialize_credential(tenant, client, secret)
+
+
+def _install_azure_cloud_support():
+    global _original_initialize_credential
+    from awx_plugins.credentials import azure_kv
+
+    if azure_kv._initialize_credential is not _initialize_credential_for_cloud:
+        _original_initialize_credential = azure_kv._initialize_credential
+        azure_kv._initialize_credential = _initialize_credential_for_cloud
+
+
 @contextmanager
 def guarded_lookup(namespace, backend_kwargs):
     """Wrap the call of a lookup backend.
 
     Refuses a lookup that would use the identity of the Belfry pod for an address that is not allowed, and while such a lookup runs
     no redirect to another origin is followed (the login request carries the service account token).
+    For Azure Key Vault the cloud of the credential is used for the login, in this thread only.
     """
     check_ambient_identity(namespace, backend_kwargs)
-    if ambient_identity_description(namespace, backend_kwargs) is None:
-        yield
-        return
-    if requests.Session.rebuild_auth is not _rebuild_auth_same_origin_only:
-        requests.Session.rebuild_auth = _rebuild_auth_same_origin_only
-    previous = getattr(_state, 'active', False)
-    _state.active = True
+    previous_authority = getattr(_state, 'azure_authority', None)
+    if namespace == 'azure_kv':
+        _install_azure_cloud_support()
+        _state.azure_authority = azure_authority(backend_kwargs.get('cloud_name'))
     try:
-        yield
+        if ambient_identity_description(namespace, backend_kwargs) is None:
+            yield
+            return
+        if requests.Session.rebuild_auth is not _rebuild_auth_same_origin_only:
+            requests.Session.rebuild_auth = _rebuild_auth_same_origin_only
+        previous = getattr(_state, 'active', False)
+        _state.active = True
+        try:
+            yield
+        finally:
+            _state.active = previous
     finally:
-        _state.active = previous
+        _state.azure_authority = previous_authority
 
 
 class CredentialLookupError(Exception):
