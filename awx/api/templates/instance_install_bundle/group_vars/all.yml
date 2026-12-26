@@ -1,3 +1,6 @@
+# The name of the node in the mesh is the host name of the instance, also when ansible_host in the inventory
+# is another address: the certificate of the node is made for that name
+routable_hostname: "{{ instance.hostname }}"
 receptor_user: awx
 receptor_group: awx
 receptor_verify: true
