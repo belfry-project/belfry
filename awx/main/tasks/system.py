@@ -936,14 +936,30 @@ def _heartbeat_check_versions(this_inst, instance_list):
             continue
         if other_inst.version == "" or other_inst.version.startswith('ansible-runner'):
             continue
+        if other_inst.node_state != Instance.States.READY:
+            # The record of a node that shut down or was marked offline is left behind; it does not run anything any more.
+            continue
         if Version(other_inst.version.split('-', 1)[0]) > Version(awx_application_version.split('-', 1)[0]) and not settings.DEBUG:
             logger.error(
-                "Host {} reports version {}, but this node {} is at {}, shutting down".format(
-                    other_inst.hostname, other_inst.version, this_inst.hostname, this_inst.version
+                "Host {} reports version {}, but this node {} is at {}, shutting down. If {} no longer exists, it is ignored when its heartbeat "
+                "is {} seconds old (or remove its record with: awx-manage deprovision_instance --hostname={}); then restart this pod.".format(
+                    other_inst.hostname,
+                    other_inst.version,
+                    this_inst.hostname,
+                    this_inst.version,
+                    other_inst.hostname,
+                    settings.CLUSTER_NODE_HEARTBEAT_PERIOD * settings.CLUSTER_NODE_MISSED_HEARTBEAT_TOLERANCE,
+                    other_inst.hostname,
+                )
+            )
+            # The services stop and nothing starts them again, so this node must not look ready: the readiness check of the
+            # pod fails and the reason is shown on the instance. A restart of the pod starts it again.
+            this_inst.mark_offline(
+                errors='Host {} runs version {}, which is higher than {} of this node. The services of this node are stopped.'.format(
+                    other_inst.hostname, other_inst.version, this_inst.version
                 )
             )
             # Shutdown signal will set the capacity to zero to ensure no Jobs get added to this instance.
-            # The heartbeat task will reset the capacity to the system capacity after upgrade.
             stop_local_services(communicate=False)
             raise RuntimeError("Shutting down.")
 
