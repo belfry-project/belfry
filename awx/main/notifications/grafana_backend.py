@@ -13,7 +13,7 @@ from django.utils.translation import gettext_lazy as _
 
 from awx.main.notifications.base import AWXBaseEmailBackend, describe_request_error, request_timeout
 from awx.main.notifications.custom_notification_base import CustomNotificationBase
-from awx.main.notifications.url_validation import SSRFBlockedError, validate_url
+from awx.main.notifications.url_validation import SSRFBlockedError, check_destination, pinned_to
 
 DEFAULT_MSG = CustomNotificationBase.DEFAULT_MSG
 
@@ -104,7 +104,7 @@ class GrafanaBackend(AWXBaseEmailBackend, CustomNotificationBase):
 
             url = "{}/api/annotations".format(m.recipients()[0])
             try:
-                validate_url(url)
+                destination = check_destination(url)
             except SSRFBlockedError as e:
                 logger.error(str(e))
                 if not self.fail_silently:
@@ -112,15 +112,16 @@ class GrafanaBackend(AWXBaseEmailBackend, CustomNotificationBase):
                 continue
 
             try:
-                r = requests.post(
-                    url,
-                    json=grafana_data,
-                    headers=grafana_headers,
-                    verify=(not self.grafana_no_verify_ssl),
-                    allow_redirects=False,
-                    timeout=request_timeout(),
-                    stream=True,
-                )
+                with pinned_to(destination):
+                    r = requests.post(
+                        url,
+                        json=grafana_data,
+                        headers=grafana_headers,
+                        verify=(not self.grafana_no_verify_ssl),
+                        allow_redirects=False,
+                        timeout=request_timeout(),
+                        stream=True,
+                    )
             except RequestException as e:
                 err = smart_str(_("Error sending notification grafana: {}").format(describe_request_error(e)))
                 logger.error(err)

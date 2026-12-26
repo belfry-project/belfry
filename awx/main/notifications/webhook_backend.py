@@ -14,7 +14,7 @@ from requests.exceptions import RequestException
 from awx.main.notifications.base import AWXBaseEmailBackend, describe_request_error, request_timeout, send_timeout
 from awx.main.utils import get_awx_http_client_headers
 from awx.main.notifications.custom_notification_base import CustomNotificationBase
-from awx.main.notifications.url_validation import SSRFBlockedError, validate_url
+from awx.main.notifications.url_validation import SSRFBlockedError, check_destination, pinned_to
 
 logger = logging.getLogger('awx.main.notifications.webhook_backend')
 
@@ -89,7 +89,7 @@ class WebhookBackend(AWXBaseEmailBackend, CustomNotificationBase):
             err = None
 
             try:
-                validate_url(url)
+                destination = check_destination(url)
             except SSRFBlockedError as e:
                 err = str(e)
                 logger.error(err)
@@ -123,16 +123,17 @@ class WebhookBackend(AWXBaseEmailBackend, CustomNotificationBase):
 
                 # Sometimes we hit redirect URLs. We must account for this. We still extract the redirect URL from the response headers and try again. Max retires == 5
                 try:
-                    resp = method(
-                        url=url,
-                        auth=auth,
-                        data=hop_data,
-                        headers=headers,
-                        verify=(not self.disable_ssl_verification),
-                        allow_redirects=False,  # override default behaviour for redirects
-                        timeout=request_timeout(remaining),
-                        stream=True,  # only the status and the headers are used
-                    )
+                    with pinned_to(destination):  # the connection goes to the address that was checked
+                        resp = method(
+                            url=url,
+                            auth=auth,
+                            data=hop_data,
+                            headers=headers,
+                            verify=(not self.disable_ssl_verification),
+                            allow_redirects=False,  # override default behaviour for redirects
+                            timeout=request_timeout(remaining),
+                            stream=True,  # only the status and the headers are used
+                        )
                 except RequestException as e:
                     err = f"Error sending webhook notification: {describe_request_error(e)}"
                     resp = None
@@ -160,7 +161,7 @@ class WebhookBackend(AWXBaseEmailBackend, CustomNotificationBase):
                 url = urljoin(url, url_next)
 
                 try:
-                    validate_url(url)
+                    destination = check_destination(url)
                 except SSRFBlockedError as e:
                     err = str(e)
                     break
