@@ -14,6 +14,7 @@ from django.db.models.functions import Cast
 
 # from django.core.cache import cache
 from django.utils.translation import gettext_lazy as _
+from awx.main.validators import starts_with_dash, option_like_message
 from django.core.exceptions import FieldDoesNotExist
 
 # REST Framework
@@ -469,6 +470,10 @@ class JobTemplate(UnifiedJobTemplate, JobOptions, SurveyJobTemplateMixin, Custom
             elif getattr(self, ask_field_name):
                 # Special case where prompts can be rejected based on project setting
                 if field_name == 'scm_branch':
+                    if starts_with_dash(new_value):
+                        rejected_data[field_name] = new_value
+                        errors_dict[field_name] = option_like_message(_('The branch'))
+                        continue
                     if not self.project:
                         rejected_data[field_name] = new_value
                         errors_dict[field_name] = _('Project is missing.')

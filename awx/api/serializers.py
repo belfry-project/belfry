@@ -137,7 +137,7 @@ from awx.main.scheduler.task_manager_models import TaskManagerModels
 from awx.main.redact import UriCleaner, REPLACE_STR
 from awx.main.tasks.system import update_inventory_computed_fields
 
-from awx.main.validators import vars_validate_or_raise
+from awx.main.validators import starts_with_dash, option_like_message, vars_validate_or_raise
 
 from awx.api.versioning import reverse
 from ansible_base.lib.utils.views.deprecation import DeprecationSerializerMixin
@@ -466,6 +466,25 @@ class BaseSerializer(serializers.ModelSerializer, metaclass=BaseSerializerMetacl
         fields = ('id', 'type', 'url', 'related', 'summary_fields', 'created', 'modified', 'name', 'description')
         summary_fields = ()
         summarizable_fields = ()
+
+    def _refuse_option_like(self, value, label):
+        # a branch, refspec or address that starts with a dash is read as an option by git, not as the value it should be
+        if starts_with_dash(value):
+            raise serializers.ValidationError(option_like_message(label))
+        return value
+
+    def validate_scm_branch(self, value):
+        return self._refuse_option_like(value, _('The branch'))
+
+    def validate_scm_refspec(self, value):
+        return self._refuse_option_like(value, _('The refspec'))
+
+    def validate_scm_url(self, value):
+        return self._refuse_option_like(value, _('The address of the source'))
+
+    def validate_playbook(self, value):
+        # the playbook is the last word of the command line of ansible-playbook; with a project that allows a branch override it is not compared to a list
+        return self._refuse_option_like(value, _('The playbook'))
 
     # add the URL and related resources
     type = serializers.SerializerMethodField()
@@ -2712,6 +2731,8 @@ class InventorySourceOptionsSerializer(BaseSerializer):
             return value
         if contains_path_traversal(value):
             raise serializers.ValidationError(_("Enter a path that does not include '..' path segments."))
+        if isinstance(value, str) and value.strip().startswith('/') and value.strip() != '/':
+            raise serializers.ValidationError(_('Enter a path inside the project, relative to its root.'))
         return value
 
     def validate_source_vars(self, value):
@@ -4185,6 +4206,12 @@ class AdHocCommandSerializer(CleanTextMixin, UnifiedJobSerializer):
             ret['name'] = obj.module_name
         return ret
 
+    def validate_limit(self, value):
+        # the pattern is a bare word of the command line of ansible: with a dash in front it would be read as an option
+        if starts_with_dash(value):
+            raise serializers.ValidationError(option_like_message(_('The limit')))
+        return value
+
     def validate(self, attrs):
         ret = super(AdHocCommandSerializer, self).validate(attrs)
         return ret
@@ -5195,6 +5222,8 @@ class JobLaunchSerializer(CleanTextMixin, BaseSerializer):
         self._ignored_fields = rejected
 
         # Basic validation - cannot run a playbook without a playbook
+        if starts_with_dash(template.playbook):
+            errors['playbook'] = option_like_message(_('The playbook'))
         if not template.project:
             errors['project'] = _("A project is required to run a job.")
         else:
@@ -5440,6 +5469,11 @@ class BulkJobLaunchSerializer(PromptFieldCleanTextMixin, serializers.Serializer)
         fields = ('name', 'jobs', 'description', 'extra_vars', 'organization', 'inventory', 'limit', 'scm_branch', 'skip_tags', 'job_tags')
         read_only_fields = ()
 
+    def validate_scm_branch(self, value):
+        if starts_with_dash(value):
+            raise serializers.ValidationError(option_like_message(_('The branch')))
+        return value
+
     def validate(self, attrs):
         request = self.context.get('request', None)
         identifiers = set()
@@ -5533,7 +5567,7 @@ class BulkJobLaunchSerializer(PromptFieldCleanTextMixin, serializers.Serializer)
         request = self.context.get('request', None)
         launch_user = request.user if request else None
         job_node_data = validated_data.pop('jobs')
-        wfj_deferred_attr_names = ('skip_tags', 'limit', 'job_tags')
+        wfj_deferred_attr_names = ('skip_tags', 'limit', 'job_tags', 'scm_branch')
         wfj_deferred_vals = {}
         for item in wfj_deferred_attr_names:
             wfj_deferred_vals[item] = validated_data.pop(item, None)

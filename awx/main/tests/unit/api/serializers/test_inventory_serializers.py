@@ -77,8 +77,19 @@ class TestInventorySourcePathTraversal:
         serializer = InventorySourceSerializer()
         assert serializer.validate_source_path('playbooks/main.yml') == 'playbooks/main.yml'
 
-    def test_accepts_absolute_path(self):
+    def test_rejects_absolute_path(self):
         serializer = InventorySourceSerializer()
+        with pytest.raises(ValidationError) as exc:
+            serializer.validate_source_path('/var/lib/awx/example_source_path/')
+        assert 'relative to its root' in str(exc.value.detail)
+
+    def test_accepts_the_root_of_the_project(self):
+        serializer = InventorySourceSerializer()
+        assert serializer.validate_source_path('/') == '/'
+
+    def test_keeps_an_absolute_path_that_is_not_changed(self):
+        serializer = InventorySourceSerializer()
+        serializer.instance = mock.Mock(source_path='/var/lib/awx/example_source_path/')
         assert serializer.validate_source_path('/var/lib/awx/example_source_path/') == '/var/lib/awx/example_source_path/'
 
     def test_accepts_empty_path(self):

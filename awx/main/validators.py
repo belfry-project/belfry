@@ -289,3 +289,12 @@ def validate_container_image_name(value):
     # fmt: on
     if not regex.fullmatch(value):
         raise ValidationError(_(f"The container image name {value} is not valid"))
+
+
+def starts_with_dash(value):
+    """True when `value` would be read as an option by a command: it starts with a dash, ignoring white space in front."""
+    return isinstance(value, str) and value.lstrip().startswith('-')
+
+
+def option_like_message(label):
+    return _('%s must not start with a dash.') % label
