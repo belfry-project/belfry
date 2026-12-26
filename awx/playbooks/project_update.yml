@@ -246,7 +246,12 @@
 
         - name: Build combined requirements hash
           ansible.builtin.set_fact:
-            requirements_hash: "{{ _existing | map(attribute='item') | zip(_existing | map(attribute='stat.checksum')) | list | to_json | hash('sha256') }}"
+            # The same files give other content when roles or collections are turned on later or the Galaxy servers change
+            requirements_hash: >-
+              {{ {'files': _existing | map(attribute='item') | zip(_existing | map(attribute='stat.checksum')) | list,
+                  'roles': roles_enabled | bool,
+                  'collections': collections_enabled | bool,
+                  'galaxy': galaxy_cache_key | default('')} | to_json | hash('sha256') }}
             has_requirements: "{{ _existing | length > 0 }}"
           vars:
             _existing: "{{ req_files_stat.results | selectattr('stat.exists', 'defined') | selectattr('stat.exists') | list }}"
