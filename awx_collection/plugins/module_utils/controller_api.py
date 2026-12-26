@@ -36,18 +36,28 @@ except ImportError:
 
 CONTROLLER_BASE_PATH_ENV_VAR = "CONTROLLER_OPTIONAL_API_URLPATTERN_PREFIX"
 
-# 502/503: request never reached the server — always safe to retry any method
-ALWAYS_RETRYABLE = {
-    502: ['GET', 'POST', 'PATCH', 'DELETE'],  # Bad Gateway
-    503: ['GET', 'POST', 'PATCH', 'DELETE'],  # Service Unavailable
-}
+# Status codes after which a request may be sent again (when the method allows it).
+RETRYABLE_STATUS = (500, 502, 503, 504)
 
-# 500/504: idempotent methods only — GETs are reads, PATCH/DELETE are
-# idempotent by definition; POST is excluded unless we know it's safe.
-IDEMPOTENT_RETRYABLE = {
-    500: ['GET', 'PATCH', 'DELETE'],  # Internal Server Error
-    504: ['GET', 'PATCH', 'DELETE'],  # Gateway Timeout
-}
+# A proxy or the server can answer 5xx after the request was carried out. A request
+# is therefore only sent again when a second copy changes nothing:
+# - GET reads only.
+# - PATCH and PUT set the same absolute values again; things that start on a change
+#   (for example a project update after the address changed) see no change the second time.
+# - DELETE names one object by its id; ids are never reused, so a second DELETE can
+#   only find the object already gone (the 404 is then taken as success).
+# - POST creates or starts something (launches, updates, copies, new objects) and is
+#   never sent again, except attaching or detaching an existing object by id
+#   (a body with only "id" and optionally "disassociate"): AWX answers 204 and changes
+#   nothing when the link is already in the wanted state.
+SAFE_METHODS = ('GET', 'HEAD', 'OPTIONS', 'PATCH', 'PUT', 'DELETE')
+ASSOCIATION_KEYS = ('id', 'disassociate')
+EXECUTION_KEYWORDS = ('/launch', '/relaunch', '/callback', '/update', '/copy', '/cancel', '/approve', '/deny')
+
+CHECK_HINT = (
+    "The request may already have been carried out: check in the controller (for example the jobs list or the object itself) "
+    "before you run this task again."
+)
 
 
 class ConfigFileException(Exception):
@@ -533,47 +543,25 @@ class ControllerAPIModule(ControllerModule):
     def resolve_name_to_id(self, endpoint, name_or_id):
         return self.get_exactly_one(endpoint, name_or_id)['id']
 
-    def is_retryable(self, status_code, method, endpoint):
+    def is_retryable(self, status_code, method, endpoint, data=None):
         """
-        Determine whether a failed request is safe to retry.
+        Determine whether a failed request may be sent again.
 
         Args:
             status_code (int):  HTTP status code returned by the server.
             method      (str):  HTTP verb in uppercase ('GET', 'POST', etc.).
             endpoint    (str):  The API endpoint path (e.g. '/api/v2/job_templates/1/launch/').
+            data      (dict):  The request body of a POST, if any.
 
         Returns:
-            bool: True if the request can safely be retried.
+            bool: True if sending the request again cannot start or change anything twice.
         """
-        # --- Always safe: 502/503 mean the request never reached AWX ---
-        if method in ALWAYS_RETRYABLE.get(status_code, []):
+        if status_code not in RETRYABLE_STATUS:
+            return False
+        if method in SAFE_METHODS:
             return True
-
-        # --- Safe for inherently idempotent methods (GET, PATCH, DELETE) ---
-        if method in IDEMPOTENT_RETRYABLE.get(status_code, []):
-            return True
-
-        # --- POST/PATCH on 500/504: safe UNLESS the endpoint triggers execution ---
-        if method in ('POST', 'PATCH') and status_code in (500, 504):
-
-            # /launch, /relaunch, /callback etc. — retrying would double-execute
-            # Catches: /job_templates/1/launch/, /workflow_job_templates/1/launch/,
-            #          /jobs/1/relaunch/, /ad_hoc_commands/1/relaunch/ …
-            launch_keywords = ('/launch', '/relaunch', '/callback')
-            if any(kw in endpoint for kw in launch_keywords):
-                return False
-
-            # POST to the ad_hoc_commands collection root creates AND immediately
-            # executes the command — not safe to retry.
-            # PATCH to /ad_hoc_commands/<id>/ is fine (handled by PATCH branch above
-            # but would also pass through here correctly).
-            if method == 'POST' and endpoint.rstrip('/').endswith('/ad_hoc_commands'):
-                return False
-
-            # All other POST/PATCH endpoints (create resource, update resource) are
-            # safe: a 500/504 before the DB transaction commits means no side-effect.
-            return True
-
+        if method == 'POST' and isinstance(data, dict) and 'id' in data and set(data) <= set(ASSOCIATION_KEYS):
+            return not any(keyword in endpoint for keyword in EXECUTION_KEYWORDS)
         return False
 
     def make_request(self, method, endpoint, *args, **kwargs):
@@ -603,18 +591,24 @@ class ControllerAPIModule(ControllerModule):
         # Retry loop — wraps only the session.open() + HTTPError handling
         # Everything above (auth, URL building) happens once before the loop
         # ----------------------------------------------------------------
-        max_retries = self.max_retries
-        backoff_factor = self.retry_backoff_factor
-        last_response = None
+        try:
+            max_retries = max(int(self.max_retries), 0)
+            backoff_factor = int(self.retry_backoff_factor)
+        except (TypeError, ValueError):
+            self.fail_json(
+                msg="max_retries and retry_backoff_factor must be whole numbers, got {0!r} and {1!r}.".format(self.max_retries, self.retry_backoff_factor)
+            )
+        retry_reason = None
+        # Only POST bodies can make a POST safe to send again (see is_retryable)
+        retry_data = kwargs.get('data') if method == 'POST' else None
 
         for attempt in range(max_retries + 1):  # attempt 0 = first try
 
             if attempt > 0:
                 sleep_time = (backoff_factor ** (attempt - 1)) * (0.5 + random.random())
                 self.warn(
-                    'Retrying {0} {1} (attempt {2}/{3}) after {4}s due to status {5}'.format(
-                        method, url.path, attempt, max_retries, sleep_time,
-                        last_response if last_response else 'connection error'
+                    'Retrying {0} {1} (retry {2} of {3}) after {4:.1f}s: {5}'.format(
+                        method, url.path, attempt, max_retries, sleep_time, retry_reason
                     )
                 )
                 time.sleep(sleep_time)
@@ -634,33 +628,41 @@ class ControllerAPIModule(ControllerModule):
                 self.fail_json(msg="Could not establish a secure connection to your host ({0}): {1}.".format(url.netloc, ssl_err))
 
             except (ConnectionError) as con_err:
-                # Connection errors may be transient — retry if we have attempts left
-                last_response = 'ConnectionError'
+                # This error (a proxy that could not connect) is raised before the request is sent, so any method may be tried again
+                retry_reason = 'connection error ({0})'.format(con_err)
                 if attempt < max_retries:
                     continue
                 self.fail_json(msg="There was a network error of some kind trying to connect to your host ({0}): {1}.".format(url.netloc, con_err))
 
             except (HTTPError) as he:
                 # ---- Retryable HTTP errors ----
-                if self.is_retryable(he.code, method, url.path):
-                    # Exhausted retries on a retryable error go on to regular failure checks.
+                if self.is_retryable(he.code, method, url.path, retry_data):
+                    retry_reason = 'HTTP status {0}'.format(he.code)
                     if attempt < max_retries:
+                        he.close()
                         continue
                     # Exhausted retries - provide informative message
+                    he.close()
                     self.fail_json(
-                        msg="Request to {0} failed with status {1} after {2} retries. "
-                            "This may indicate the server is overloaded.".format(url.path, he.code, max_retries)
+                        msg="Request {0} {1} failed with status {2} after {3} retries. This may indicate the server is overloaded.{4}".format(
+                            method, url.path, he.code, max_retries, '' if method == 'GET' else ' ' + CHECK_HINT)
                     )
                 # ---- Non-retryable HTTP errors (existing behaviour preserved) ----
                 if he.code >= 500:
-                    self.fail_json(msg='The host sent back a server error ({1}): {0}. Please check the logs and try again later'.format(url.path, he))
+                    he.close()
+                    self.fail_json(
+                        msg='The host sent back a server error ({1}): {0}. Please check the logs and try again later.{2}'.format(
+                            url.path, he, '' if method == 'GET' else ' This request is not sent again automatically. ' + CHECK_HINT)
+                    )
                 elif he.code == 401:
                     self.fail_json(msg='Invalid authentication credentials for {0} (HTTP 401).'.format(url.path))
                 elif he.code == 403:
                     body = he.read()
                     raw = body.decode('utf-8') if isinstance(body, bytes) else str(body)
                     if 'unable to connect to database' in raw.lower():
+                        retry_reason = 'database unavailable (HTTP status 403)'
                         if attempt < max_retries:
+                            he.close()
                             continue
                         self.fail_json(
                             msg="Request to {0} failed with status 403 (database unavailable) after {1} retries.".format(url.path, max_retries),
@@ -675,6 +677,9 @@ class ControllerAPIModule(ControllerModule):
                         "this resource via the platform ingress") in err_msg else ""
                     self.fail_json(msg="You don't have permission to {1} to {0} (HTTP 403).{2}".format(url.path, method, prepend_msg))
                 elif he.code == 404:
+                    if method == 'DELETE' and retry_reason and retry_reason.startswith('HTTP status'):
+                        # An earlier try of this DELETE was answered with an error but did delete the object
+                        return {'status_code': 204, 'json': {}}
                     if kwargs.get('return_none_on_404', False):
                         return None
                     self.fail_json(msg='The requested object could not be found at {0}.'.format(url.path))

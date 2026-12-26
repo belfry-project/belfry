@@ -59,14 +59,20 @@ options:
     aliases: [ aap_request_timeout ]
   max_retries:
     description:
-    - Specify the max retries to be used with some connection issues.
+    - How many times a request is sent again after a connection error or an answer with HTTP status 500, 502, 503 or 504.
+    - Only requests that cannot start or change anything twice are sent again, which are reads (GET) and the changes PATCH, PUT and DELETE,
+      and attaching or detaching an existing object by id. A request that creates or starts something (a launch, an update, a copy,
+      a new object) is never sent again. It fails at once, with the message that it may have been carried out.
+    - Use 0 to never send a request again.
     - Defaults to 5.
     - If value not set, will try environment variable C(AAP_MAX_RETRIES) and then config files.
     type: int
     aliases: [ aap_max_retries ]
   retry_backoff_factor:
     description:
-    - Backoff factor used when retrying connections.
+    - Factor for the wait before each retry. The wait before retry I(n) is I(retry_backoff_factor) to the power I(n-1) seconds,
+      multiplied by a random number between 0.5 and 1.5.
+    - Has no effect when I(max_retries) is 0.
     - Defaults to 2.
     - If value not set, will try environment variable C(AAP_RETRY_BACKOFF_FACTOR) and then config files.
     type: int
