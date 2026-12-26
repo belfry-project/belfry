@@ -457,3 +457,60 @@ class TestUnreadableAnswersInOldJobs:
         with pytest.raises(CommandError) as e:
             call_command('regenerate_secret_key')
         assert type(secret_objects[name]).__name__ in str(e.value)
+
+
+@pytest.mark.django_db
+class TestAnswersInJobs:
+    """A relaunch made while an answer was damaged copies the unreadable answer into the variables of the new job."""
+
+    OLDER_KEY = 'the-key-from-before-the-earlier-run'
+
+    def _job(self, model, status, key=OLDER_KEY):
+        extra_vars = {'pw': encrypt_value('job-secret', pk=None, secret_key=key), 'plain': 'visible'}
+        return model.objects.create(name='old', status=status, extra_vars=json.dumps(extra_vars), survey_passwords={'pw': '$encrypted$'})
+
+    @staticmethod
+    def _vars(job):
+        return json.loads(type(job).objects.get(pk=job.pk).extra_vars)
+
+    def _read(self, job, key):
+        return decrypt_value(get_encryption_key('value', None, secret_key=key), self._vars(job)['pw'])
+
+    @pytest.mark.parametrize('model', [models.Job, models.WorkflowJob])
+    @pytest.mark.parametrize('status', ['successful', 'failed', 'error', 'canceled'])
+    def test_finished_job_does_not_block_the_key_change(self, model, status):
+        broken = self._job(model, status)
+        fine = self._job(model, status, key=settings.SECRET_KEY)
+        before = self._vars(broken)
+        err = StringIO()
+        new_key = call_command('regenerate_secret_key', stderr=err)
+        assert self._vars(broken) == before
+        assert '1 password answer(s)' in err.getvalue()
+        assert self._read(fine, new_key) == 'job-secret'
+
+    @pytest.mark.parametrize('model', [models.Job, models.WorkflowJob])
+    @pytest.mark.parametrize('status', ['new', 'pending', 'waiting', 'running'])
+    def test_job_that_is_not_finished_stops_the_command(self, model, status):
+        job = self._job(model, status)
+        with pytest.raises(CommandError) as e:
+            call_command('regenerate_secret_key')
+        assert f'{model.__name__} {job.pk}, field extra_vars, password question pw' in str(e.value)
+
+    @pytest.mark.parametrize('model', [models.Job, models.WorkflowJob])
+    def test_repair_with_the_old_key(self, model, monkeypatch):
+        broken = self._job(model, 'error')
+        fine = self._job(model, 'successful', key=settings.SECRET_KEY)
+        fine_before = self._vars(fine)
+        monkeypatch.setenv('TOWER_OLD_SECRET_KEY', self.OLDER_KEY)
+        out = StringIO()
+        call_command('regenerate_secret_key', '--repair-only', stdout=out)
+        assert '1 survey password answer(s) re-encrypted' in out.getvalue()
+        assert self._read(broken, settings.SECRET_KEY) == 'job-secret'
+        assert self._vars(broken)['plain'] == 'visible'
+        assert self._vars(fine) == fine_before
+
+    def test_key_change_with_the_old_key(self, monkeypatch):
+        job = self._job(models.Job, 'error')
+        monkeypatch.setenv('TOWER_OLD_SECRET_KEY', self.OLDER_KEY)
+        new_key = call_command('regenerate_secret_key')
+        assert self._read(job, new_key) == 'job-secret'

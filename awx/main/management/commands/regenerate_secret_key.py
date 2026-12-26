@@ -33,9 +33,9 @@ EXTRA_DATA_MODELS = (Schedule, WorkflowJobTemplateNode, WorkflowJobNode, JobLaun
 
 OLD_KEY_ENV = 'TOWER_OLD_SECRET_KEY'
 
-# An answer that can not be read is left as it is, and counted, for these: the launch configuration of a job and a node of a workflow job
-# that is finished only serve to relaunch an old job, which nobody can repair any more. They must not block a change of the key for ever.
-FINISHED_WORKFLOW_STATUSES = ('successful', 'failed', 'error', 'canceled')
+# An answer that can not be read is left as it is, and counted, for these: a finished job, the launch configuration of a job and a node of a
+# finished workflow job only serve to relaunch an old job, which nobody can repair any more. They must not block a change of the key for ever.
+FINISHED_STATUSES = ('successful', 'failed', 'error', 'canceled')
 
 _FAILED = object()
 
@@ -82,7 +82,7 @@ class Command(BaseCommand):
         self.repaired_with_old_key = []
         self.reencrypted_extra_data = 0
         self.left_unreadable = 0
-        # Key used before an earlier run of this command that did not re-encrypt every value (only used for extra_data)
+        # Key used before an earlier run of this command that did not re-encrypt every value (only used for answers to survey password questions)
         self.fallback_key = os.environ.get(OLD_KEY_ENV) or None
         if self.fallback_key == self.old_key:
             self.fallback_key = None
@@ -93,6 +93,7 @@ class Command(BaseCommand):
             self.new_key = self.old_key
             self._credentials()
             if self.fallback_key:
+                self._job_extra_vars()
                 self._extra_data()
             return self._finish()
         if options.get("use_custom_key"):
@@ -110,6 +111,7 @@ class Command(BaseCommand):
         self._unified_jobs()
         self._settings()
         self._survey_passwords()
+        self._job_extra_vars()
         self._extra_data()
         self._oauth2_applications_archive()
         self._authenticators()
@@ -124,14 +126,14 @@ class Command(BaseCommand):
                 f'Nothing was changed. {len(self.problems)} stored value(s) can not be read, so they can not be re-encrypted:\n{lines}\n'
                 'The values are not shown. Enter each of them again (or delete the object) and run the command again. '
                 'Use --dry-run to check first. Answers to survey password questions that were missed by an older run of this command '
-                f'need the key from before that run in the environment variable {OLD_KEY_ENV}. Only unreadable answers in the launch '
-                'configuration of jobs and in nodes of finished workflow jobs are left as they are (counted in one warning); '
-                'schedules, workflow template nodes and nodes of running workflows stop the command.'
+                f'need the key from before that run in the environment variable {OLD_KEY_ENV}. Only unreadable answers in finished '
+                'jobs, in the launch configuration of jobs and in nodes of finished workflow jobs are left as they are (counted in one warning); '
+                'schedules, workflow template nodes, and jobs and nodes of workflows that are not finished stop the command.'
             )
         if self.left_unreadable:
             self.stderr.write(
-                f'WARNING: {self.left_unreadable} password answer(s) in the launch configuration of jobs and in nodes of finished workflow jobs '
-                'can not be read. They were left as they are; those old jobs can not be relaunched with them.'
+                f'WARNING: {self.left_unreadable} password answer(s) in finished jobs, in the launch configuration of jobs and in nodes of finished '
+                'workflow jobs can not be read. They were left as they are; those old jobs can not be relaunched with them.'
             )
         for pk, field in self.repaired_ask:
             self.stdout.write(f'Credential {pk}: field {field} set back to "ASK"')
@@ -241,24 +243,26 @@ class Command(BaseCommand):
                 if changed:
                     jt.save(update_fields=["survey_spec"])
 
-        for _type in (Job, WorkflowJob):
-            for job in _type.objects.exclude(survey_passwords={}).iterator():
+    def _job_extra_vars(self):
+        """Answers to password questions of a survey saved in jobs and workflow jobs."""
+        for model in (Job, WorkflowJob):
+            for job in model.objects.exclude(survey_passwords={}).iterator():
+                if not any(key in job.extra_vars for key in job.survey_passwords):
+                    continue
+                extra_vars = json.loads(job.extra_vars)
                 changed = False
                 for key in job.survey_passwords:
-                    if key in job.extra_vars:
-                        extra_vars = json.loads(job.extra_vars)
-                        if not extra_vars.get(key):
-                            continue
-
-                        def convert(key=key, extra_vars=extra_vars):
-                            raw = decrypt_value(get_encryption_key('value', None, secret_key=self.old_key), extra_vars[key])
-                            extra_vars[key] = encrypt_value(raw, pk=None, secret_key=self.new_key)
-
-                        if self._try(_type.__name__, job.pk, f'extra_vars, password question {key}', convert) is not _FAILED:
-                            job.extra_vars = json.dumps(extra_vars)
-                            changed = True
+                    value = extra_vars.get(key)
+                    if not isinstance(value, str) or not value.startswith('$encrypted$'):
+                        continue
+                    lenient = job.status in FINISHED_STATUSES
+                    new_value = self._answer(model.__name__, job.pk, f'extra_vars, password question {key}', value, lenient=lenient)
+                    if new_value is not None:
+                        extra_vars[key] = new_value
+                        changed = True
                 if changed:
-                    job.save(update_fields=["extra_vars"])
+                    # update(): no signals, no other field is touched
+                    model.objects.filter(pk=job.pk).update(extra_vars=json.dumps(extra_vars))
 
     def _extra_data(self):
         """Answers to password questions of a survey saved in schedules, workflow nodes and launch configurations of jobs."""
@@ -275,7 +279,7 @@ class Command(BaseCommand):
                     value = extra_data.get(key)
                     if not isinstance(value, str) or not value.startswith('$encrypted$'):
                         continue
-                    new_value = self._extra_data_value(model.__name__, obj.pk, key, value, lenient=self._is_old_job_data(obj))
+                    new_value = self._answer(model.__name__, obj.pk, f'extra_data, password question {key}', value, lenient=self._is_old_job_data(obj))
                     if new_value is not None:
                         extra_data[key] = new_value
                         changed = True
@@ -287,9 +291,9 @@ class Command(BaseCommand):
     def _is_old_job_data(obj):
         if isinstance(obj, JobLaunchConfig):
             return True
-        return isinstance(obj, WorkflowJobNode) and obj.workflow_job is not None and obj.workflow_job.status in FINISHED_WORKFLOW_STATUSES
+        return isinstance(obj, WorkflowJobNode) and obj.workflow_job is not None and obj.workflow_job.status in FINISHED_STATUSES
 
-    def _extra_data_value(self, type_, pk, key, value, lenient=False):
+    def _answer(self, type_, pk, field, value, lenient=False):
         """Return the new stored value, or None when the value is already right or can not be read (then it is in self.problems)."""
 
         def read(secret_key):
@@ -298,7 +302,6 @@ class Command(BaseCommand):
         def write(raw, secret_key):
             return encrypt_value(raw, pk=None, secret_key=secret_key)
 
-        field = f'extra_data, password question {key}'
         try:
             raw = read(self.old_key)
         except Exception:
