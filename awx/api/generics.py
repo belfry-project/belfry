@@ -401,7 +401,11 @@ class APIView(views.APIView):
         result = super(APIView, self).initial(request, *args, **kwargs)
         if request.method in ('POST', 'PUT', 'PATCH'):
             # after authentication and permissions: the login code reads the body first, and it hides an error of the parser
-            check_storable_text(request.data)
+            try:
+                data = request.data
+            except UnsupportedMediaType:
+                data = None  # many actions (cancel, sync) need no body and never look at it: a view that does read it gives the error itself
+            check_storable_text(data)
         return result
 
 
