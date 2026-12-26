@@ -2,6 +2,12 @@
 - hosts: all
   become: yes
   tasks:
+    # The task that installs Python packages (pip) needs it, and a minimal image does not have it
+    - name: Install python3-packaging
+      ansible.builtin.package:
+        name: python3-packaging
+        state: present
+      when: ansible_facts['os_family'] in ['RedHat', 'Debian']
     - name: Create the receptor group
       group:
 {% verbatim %}
@@ -12,6 +18,9 @@
       user:
 {% verbatim %}
         name: "{{ receptor_user }}"
+{% endverbatim %}
+{% verbatim %}
+        group: "{{ receptor_group }}"
 {% endverbatim %}
         shell: /bin/bash
 {% if instance.node_type == "execution" %}
