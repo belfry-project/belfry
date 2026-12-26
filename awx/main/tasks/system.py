@@ -790,6 +790,7 @@ def run_heartbeat(binder, clock=None):
     ref_time = clock()
     logger.debug(f"Running job processing loop with {len(active_task_ids)} excluded UUIDs")
     _process_running_jobs(this_inst, active_task_ids, ref_time)
+    _fail_jobs_that_never_started(this_inst, active_task_ids, ref_time)
 
     # If waiting jobs are hanging out, resubmit them
     if UnifiedJob.objects.filter(controller_node=settings.CLUSTER_HOST_ID, status='waiting').exists():
@@ -1113,6 +1114,46 @@ def _process_running_jobs(this_inst, active_task_ids, ref_time):
                 reaper.reap_job(j, 'failed')
         except Exception:
             logger.exception(f'Failed processing job {j.id} in heartbeat job loop')
+
+
+NEVER_STARTED_AFTER = timedelta(minutes=10)
+NEVER_STARTED_MEMORY = 600  # seconds the first sighting is remembered; the heartbeat comes every minute
+
+
+def _fail_jobs_that_never_started(this_inst, active_task_ids, ref_time):
+    """Fail a job that was handed to the dispatcher of this node long ago, never started, and is not known to the dispatcher.
+
+    Such a job has status running and started empty. The dispatcher knows a task while it runs, is queued, blocked or delayed
+    (active_task_ids), so a slow start is never touched. A job is failed only when it is missing in two heartbeats after each other;
+    without the cache (to remember the first sighting) nothing is failed. A start message that arrives after all does not run
+    the job, because a job that is not running or already started is not claimed (see BaseTask.run).
+    """
+    from awx.main.tasks.jobs import _fail_undispatchable_job
+
+    candidates = UnifiedJob.objects.filter(
+        status='running', started__isnull=True, controller_node=this_inst.hostname, modified__lt=ref_time - NEVER_STARTED_AFTER
+    ).exclude(polymorphic_ctype_id=ContentType.objects.get_for_model(WorkflowJob).id)
+    for job in candidates:
+        key = f'never_started_{job.id}_{job.celery_task_id}'
+        try:
+            if job.celery_task_id in active_task_ids:
+                cache.delete(key)  # known to the dispatcher again: the sightings in a row start over
+                continue
+            if cache.get(key) is None:
+                cache.set(key, True, NEVER_STARTED_MEMORY)
+                logger.warning(
+                    f'{job.log_format} has not started {NEVER_STARTED_AFTER} after it was handed to the dispatcher and is not known to it, checking again.'
+                )
+                continue
+            logger.error(f'{job.log_format} never started, marking it as failed.')
+            _fail_undispatchable_job(
+                job,
+                'The job never started: its start message did not arrive at the dispatcher. It can be launched again.',
+                from_status='running',
+                started__isnull=True,
+            )
+        except Exception:
+            logger.exception(f'Failed handling job {job.id} that never started')
 
 
 @task(queue=get_task_queuename, timeout=3600 * 2, on_duplicate='discard')

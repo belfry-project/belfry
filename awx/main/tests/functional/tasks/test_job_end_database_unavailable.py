@@ -102,6 +102,7 @@ def test_database_error_in_the_run_ends_the_job_as_error_with_an_explanation(jt_
     job = jt_linked.create_unified_job()
     job.status = 'running'
     job.save()
+    Job.objects.filter(pk=job.pk).update(started=None)  # as dispatch_waiting_jobs hands it over: running, not started yet
     mocker.patch.object(RunJob, 'pre_run_hook', side_effect=error)
 
     with pytest.raises(Exception):
