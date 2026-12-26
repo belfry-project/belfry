@@ -104,7 +104,7 @@ from awx.main.utils import (
     ScheduleWorkflowManager,
     ignore_inventory_computed_fields,
 )
-from awx.main.utils.encryption import encrypt_value
+from awx.main.utils.encryption import UnreadableSecret, encrypt_value, is_reserved_secret, reserved_secret_message
 from awx.main.utils.proxy import get_client_hosts
 from awx.main.utils.external_credentials import RESERVED_METADATA_KEYS, guarded_lookup, lookup_deadline, lookup_time_limit, prepare_test_inputs
 from awx.main.utils.api_tokens import record_token_activity
@@ -207,6 +207,8 @@ def api_exception_handler(exc, context):
         exc = ParseError(integrity_error_detail(exc, getattr(context.get('view'), 'model', None)))
     if isinstance(exc, FieldError):
         exc = ParseError(exc.args[0])
+    if isinstance(exc, UnreadableSecret):
+        exc = ParseError(str(exc))
     if isinstance(context['view'], UnifiedJobStdout):
         context['view'].renderer_classes = [renderers.BrowsableAPIRenderer, JSONRenderer]
     if isinstance(exc, APIException):
@@ -3146,6 +3148,12 @@ class JobTemplateSurveySpec(GenericAPIView):
                 if not encryptedish_default_exists:
                     return Response(
                         dict(error=_("$encrypted$ is a reserved keyword, may not be used for new default in position {idx}.").format(**context)),
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                if is_reserved_secret(survey_item['default']) and survey_item['default'] != old_element['default']:
+                    # not the placeholder, and not the saved value either: it would be taken for the saved default and the new text be dropped
+                    return Response(
+                        dict(error=reserved_secret_message("default of survey question {idx}".format(**context))),
                         status=status.HTTP_400_BAD_REQUEST,
                     )
                 survey_item['default'] = old_element['default']
