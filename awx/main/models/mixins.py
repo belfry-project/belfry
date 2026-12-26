@@ -145,6 +145,12 @@ class SurveyJobTemplateMixin(models.Model):
                     ):
                         continue
 
+                    if survey_element.get('type') == 'multiselect' and isinstance(default, str):
+                        # The web interface and the API save the default of a multiselect question as text with a line per choice
+                        default_list = [choice for choice in default.splitlines() if choice.strip() != '']
+                        if default_list:
+                            default = default_list
+
                     decrypted_default = default
                     if survey_element['type'] == "password" and isinstance(decrypted_default, str) and decrypted_default.startswith('$encrypted$'):
                         decrypted_default = decrypt_value(get_encryption_key('value', pk=None), decrypted_default)
