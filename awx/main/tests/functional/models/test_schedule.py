@@ -539,3 +539,39 @@ def test_skip_sundays():
 def test_get_end_date(rrule, expected_result):
     ruleset = Schedule.rrulestr(rrule)
     assert expected_result == Schedule.get_end_date(ruleset)
+
+
+@pytest.mark.django_db
+def test_dtstart_follows_rrule_after_edit(job_template):
+    s = Schedule.objects.create(name='Some Schedule', rrule='DTSTART;TZID=UTC:20301201T080000 RRULE:FREQ=DAILY;INTERVAL=1', unified_job_template=job_template)
+    assert str(s.dtstart) == '2030-12-01 08:00:00+00:00'
+    s.rrule = 'DTSTART;TZID=UTC:20310601T120000 RRULE:FREQ=DAILY;INTERVAL=1'
+    s.save()
+    s.refresh_from_db()
+    assert str(s.dtstart) == str(s.next_run) == '2031-06-01 12:00:00+00:00'
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('freq', ('MINUTELY', 'HOURLY'))
+def test_dtstart_does_not_drift_with_fast_forward(job_template, freq):
+    # An old hourly or minutely rule is fast forwarded to the present for next_run; dtstart must stay the first occurrence
+    s = Schedule.objects.create(name='Some Schedule', rrule=f'DTSTART;TZID=UTC:20200101T000000 RRULE:FREQ={freq};INTERVAL=1', unified_job_template=job_template)
+    assert str(s.dtstart) == '2020-01-01 00:00:00+00:00'
+    assert s.next_run > now()
+    with mock.patch('awx.main.models.schedules.emit_channel_notification'):
+        s.update_computed_fields()  # what the periodic scheduler does
+    s.save()
+    s.refresh_from_db()
+    assert str(s.dtstart) == '2020-01-01 00:00:00+00:00'
+
+
+@pytest.mark.django_db
+def test_dtstart_is_repaired_for_old_saved_value(job_template):
+    # Schedules saved by earlier versions may have a stale dtstart
+    s = Schedule.objects.create(name='Some Schedule', rrule='DTSTART;TZID=UTC:20301201T080000 RRULE:FREQ=DAILY;INTERVAL=1', unified_job_template=job_template)
+    Schedule.objects.filter(pk=s.pk).update(dtstart=now())
+    s.refresh_from_db()
+    with mock.patch('awx.main.models.schedules.emit_channel_notification'):
+        s.update_computed_fields()
+    s.refresh_from_db()
+    assert str(s.dtstart) == '2030-12-01 08:00:00+00:00'

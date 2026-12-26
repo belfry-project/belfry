@@ -254,7 +254,7 @@ class Schedule(PrimordialModel, LaunchTimeConfig):
         return " ".join(rules)
 
     @classmethod
-    def rrulestr(cls, rrule, ref_dt=None, **kwargs):
+    def rrulestr(cls, rrule, ref_dt=None, fast_forward=True, **kwargs):
         """
         Apply our own custom rrule parsing requirements
         """
@@ -270,8 +270,9 @@ class Schedule(PrimordialModel, LaunchTimeConfig):
         # We will modify the start date of the rule to bring as close to the current date as possible
         # Even though the API restricts each rrule to have the same dtstart, each rrule in the rruleset
         # can fast forward to a difference dtstart. This is required in order to get stable occurrences.
-        rruleset._rrule = _fast_forward_rrules(rruleset._rrule, ref_dt=ref_dt)
-        rruleset._exrule = _fast_forward_rrules(rruleset._exrule, ref_dt=ref_dt)
+        if fast_forward:
+            rruleset._rrule = _fast_forward_rrules(rruleset._rrule, ref_dt=ref_dt)
+            rruleset._exrule = _fast_forward_rrules(rruleset._exrule, ref_dt=ref_dt)
 
         return rruleset
 
@@ -324,11 +325,12 @@ class Schedule(PrimordialModel, LaunchTimeConfig):
             next_run_actual = None
 
         self.next_run = next_run_actual
-        if not self.dtstart:
-            try:
-                self.dtstart = future_rs[0].astimezone(datetime.timezone.utc)
-            except IndexError:
-                self.dtstart = None
+        # dtstart is the first occurrence of the rule as saved. It is taken from the rule before the fast forward,
+        # because the fast forward moves with the clock and would make dtstart drift to the present.
+        try:
+            self.dtstart = Schedule.rrulestr(self.rrule, fast_forward=False)[0].astimezone(datetime.timezone.utc)
+        except IndexError:
+            self.dtstart = None
         self.dtend = Schedule.get_end_date(future_rs)
 
         changed = any(getattr(self, field_name) != starting_values[field_name] for field_name in affects_fields)
