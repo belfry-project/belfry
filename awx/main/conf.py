@@ -1189,7 +1189,10 @@ def csrf_trusted_origins_validate(serializer, attrs):
 register_validate('system', csrf_trusted_origins_validate)
 
 
-_HOSTNAME_RE = re.compile(r'^\.?(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z]{2,}$')
+# A host name as it is used inside a network: one or more labels (letters, digits, hyphen, underscore), so vm1 and host_1.example.com
+# are accepted, with an optional leading dot (all subdomains). A name that is only digits and dots is not a host name, it is a
+# broken IP address.
+_HOSTNAME_RE = re.compile(r'^\.?[a-zA-Z0-9_](?:[a-zA-Z0-9_-]{0,61}[a-zA-Z0-9_])?(?:\.[a-zA-Z0-9_](?:[a-zA-Z0-9_-]{0,61}[a-zA-Z0-9_])?)*$')
 
 
 def notification_ip_allow_list_validate(serializer, attrs):
@@ -1202,7 +1205,7 @@ def notification_ip_allow_list_validate(serializer, attrs):
             continue
         except ValueError:
             pass
-        if not _HOSTNAME_RE.match(entry):
+        if not _HOSTNAME_RE.match(entry) or len(entry) > 253 or re.fullmatch(r'[0-9.]+', entry):
             errors.append(f"{entry!r} is not a valid IP address, CIDR range, or hostname.")
     if errors:
         raise serializers.ValidationError(_('\n'.join(errors)))
