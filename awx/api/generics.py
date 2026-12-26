@@ -53,6 +53,7 @@ from awx.main.views import ApiErrorView
 from awx.api.serializers import ResourceAccessListElementSerializer, CopySerializer
 from awx.api.versioning import URLPathVersioning
 from awx.api.authentication import enforce_token_restrictions
+from awx.api.parsers import check_storable_text
 from awx.api.metadata import SublistAttachDetatchMetadata, Metadata
 from awx.conf import settings_registry
 
@@ -397,7 +398,11 @@ class APIView(views.APIView):
         # override check_permissions, but all of them go through initial(). So a token that was handed out with a limited scope can
         # never do more than that scope allows (a `read` token can not change anything), whatever the view does.
         enforce_token_restrictions(request)
-        return super(APIView, self).initial(request, *args, **kwargs)
+        result = super(APIView, self).initial(request, *args, **kwargs)
+        if request.method in ('POST', 'PUT', 'PATCH'):
+            # after authentication and permissions: the login code reads the body first, and it hides an error of the parser
+            check_storable_text(request.data)
+        return result
 
 
 class GenericAPIView(generics.GenericAPIView, APIView):
