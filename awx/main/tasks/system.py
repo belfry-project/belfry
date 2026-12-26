@@ -5,6 +5,7 @@ import itertools
 import json
 import logging
 import os
+import re
 import shutil
 import time
 from collections import deque, namedtuple
@@ -58,11 +59,13 @@ from awx.main.constants import ACTIVE_STATES, ERROR_STATES
 from awx.main.consumers import emit_channel_notification
 from awx.main.dispatch import get_task_queuename, reaper
 from awx.main.models import (
+    ActivityStream,
     Instance,
     InstanceGroup,
     Inventory,
     Job,
     Notification,
+    Project,
     Schedule,
     SmartInventoryMembership,
     TowerScheduleState,
@@ -405,6 +408,61 @@ def delete_project_files(project_path):
             logger.debug('Success removing {}'.format(lock_file))
         except Exception:
             logger.exception('Could not remove lock file {}'.format(lock_file))
+
+
+PROJECT_FOLDER_NAME = re.compile(r'^_(\d+)__.+$')
+PROJECT_FOLDER_MIN_AGE = 24 * 3600
+
+
+def _folder_is_old_enough(path, ref_time):
+    try:
+        return ref_time - os.lstat(path).st_mtime > PROJECT_FOLDER_MIN_AGE
+    except OSError:
+        return False
+
+
+def _deleted_project_folder_is_certain(name):
+    """True when the activity stream of this instance says that a project with exactly this local path was deleted."""
+    needle = '"local_path": ' + json.dumps(name)
+    return ActivityStream.objects.filter(operation='delete', object1='project', changes__contains=needle).exists()
+
+
+@task(queue=get_task_queuename, timeout=1800, on_duplicate='discard')
+def cleanup_orphaned_project_folders():
+    """Remove the folder of a project that was deleted when the message to remove it was lost, for example in a restart.
+
+    Only folders that Belfry made for a project (_<id>__<name>, in PROJECTS_ROOT and in its cache folder) are looked at, and a folder is
+    only removed when all of these are true: it is a real folder (no link), no project with that id exists, it is older than a day, and the
+    activity stream of this instance records the deletion of a project with exactly this folder name. Anything else, such as a folder of
+    another instance on the same volume, of a project of a restored database, or of a manual project, is only logged or not looked at.
+    """
+    root = settings.PROJECTS_ROOT
+    if not root or not os.path.isdir(root):
+        return
+    ref_time = time.time()
+    with advisory_lock('cleanup_orphaned_project_folders', wait=False) as acquired:
+        if acquired is False:
+            return
+        for parent in (root, os.path.join(root, '.__awx_cache')):
+            try:
+                names = sorted(os.listdir(parent))
+            except OSError:
+                continue
+            for name in names:
+                match = PROJECT_FOLDER_NAME.match(name)
+                path = os.path.join(parent, name)
+                if not match or os.path.islink(path) or not os.path.isdir(path):
+                    continue
+                if Project.objects.filter(pk=int(match.group(1))).exists() or not _folder_is_old_enough(path, ref_time):
+                    continue
+                if not _deleted_project_folder_is_certain(name):
+                    logger.info(
+                        f'The folder {path} looks like the folder of a deleted project, but this instance has no record that it deleted it. '
+                        'It is left as it is; remove it by hand when it is not needed.'
+                    )
+                    continue
+                logger.warning(f'Removing {path}: the folder of a project that was deleted.')
+                delete_project_files(path)
 
 
 @task(queue='tower_broadcast_all')
@@ -1487,6 +1545,15 @@ def _batched_delete_inventory(inventory, batch_size=500):
 
 @task(queue=get_task_queuename, timeout=3600 * 5)
 def delete_inventory(inventory_id, user_id, retries=5):
+    # A second run for the same inventory (the periodic repeat) must not run beside a long delete that is going on
+    with advisory_lock(f'delete_inventory_{inventory_id}', wait=False) as acquired:
+        if acquired is False:
+            logger.debug(f'Inventory {inventory_id} is already being deleted, not starting a second delete.')
+            return
+        _delete_inventory(inventory_id, user_id, retries)
+
+
+def _delete_inventory(inventory_id, user_id, retries):
     # Delete inventory as user
     if user_id is None:
         user = None
@@ -1508,7 +1575,30 @@ def delete_inventory(inventory_id, user_id, retries=5):
             logger.exception('Database error deleting inventory {}, but will retry.'.format(inventory_id))
             if retries > 0:
                 time.sleep(10)
-                delete_inventory(inventory_id, user_id, retries=retries - 1)
+                _delete_inventory(inventory_id, user_id, retries - 1)
+
+
+def _user_that_deleted_inventory(inventory):
+    """The user of the activity stream entry made when the deletion was scheduled, when it is known."""
+    entries = ActivityStream.objects.filter(operation='delete', object1='inventory', changes__contains=f'"id": {inventory.id}}}').order_by('-id')[:5]
+    for entry in entries:
+        try:
+            if json.loads(entry.changes).get('id') == inventory.id:
+                return entry.actor_id
+        except ValueError:
+            continue
+    return None
+
+
+@task(queue=get_task_queuename, timeout=600, on_duplicate='discard')
+def retry_pending_inventory_deletions():
+    """Send the deletion again for inventories that stay marked for deletion, for example after the message was lost in a restart.
+
+    Deleting is safe to repeat and a delete that is going on holds a lock, so a second run does nothing then.
+    """
+    for inventory in Inventory.objects.filter(pending_deletion=True):
+        logger.warning(f'Inventory {inventory.id} is still marked for deletion, sending the deletion again.')
+        delete_inventory.delay(inventory.id, _user_that_deleted_inventory(inventory))
 
 
 def with_path_cleanup(f):

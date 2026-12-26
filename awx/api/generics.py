@@ -43,6 +43,7 @@ from ansible_base.rbac.permission_registry import permission_registry
 from ansible_base.jwt_consumer.common.util import validate_x_trusted_proxy_header
 
 # AWX
+from awx.main.dispatch import task_pod_is_listening
 from awx.main.models import UnifiedJob, UnifiedJobTemplate, User, Role, Credential, WorkflowJobTemplateNode, WorkflowApprovalTemplate
 from awx.main.models.rbac import give_creator_permissions
 from awx.main.access import optimize_queryset
@@ -885,7 +886,16 @@ class ResourceAccessList(ParentMixin, ListAPIView):
 def trigger_delayed_deep_copy(*args, **kwargs):
     from awx.main.tasks.system import deep_copy_model_obj
 
-    connection.on_commit(lambda: deep_copy_model_obj.delay(*args, **kwargs))
+    def send():
+        try:
+            deep_copy_model_obj.delay(*args, **kwargs)
+        except Exception:
+            logger.exception(
+                f'The message to copy the related objects could not be sent ({args[1]} {args[2]} to {args[3]}); the copy stays incomplete. '
+                'Delete the copy and make it again.'
+            )
+
+    connection.on_commit(send)
 
 
 class CopyAPIView(GenericAPIView):
@@ -1003,6 +1013,11 @@ class CopyAPIView(GenericAPIView):
                 ret.update(CopyAPIView.copy_model_obj(obj, new_obj, type(sub_obj), sub_obj, creater))
         return ret
 
+    def _copy_needs_task_pod(self):
+        """Whether copying this model sends the related objects to a task pod."""
+        preserved = set(getattr(self.model, 'FIELDS_TO_PRESERVE_AT_COPY', []))
+        return any(field.one_to_many and field.name in preserved for field in self.model._meta.get_fields())
+
     def get(self, request, *args, **kwargs):
         obj = self.get_object()
         if not request.user.can_access(obj.__class__, 'read', obj):
@@ -1031,6 +1046,13 @@ class CopyAPIView(GenericAPIView):
         serializer = self.get_serializer(data=request.data)
         if not serializer.is_valid():
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+        if self._copy_needs_task_pod() and not task_pod_is_listening():
+            # The related objects are copied by a task pod; a message to nobody is lost. Nothing is created yet.
+            return Response(
+                {'detail': _('The copy cannot be started now because no task pod answers. Try again in a moment.')},
+                status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                headers={'Retry-After': '5'},
+            )
         new_obj, sub_objs = CopyAPIView.copy_model_obj(
             None, None, self.model, obj, request.user, create_kwargs=create_kwargs, copy_name=serializer.validated_data.get('name', '')
         )

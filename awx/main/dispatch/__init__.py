@@ -44,6 +44,27 @@ def get_task_queuename():
     return random_task_instance.hostname
 
 
+def task_pod_is_listening(queue=None, timeout=5.0, attempts=2):
+    """Ask over the dispatcher control channel (with a reply) whether a task pod listens on this queue.
+
+    Used before work is started that cannot be repeated afterwards. A task pod that is busy but healthy answers within a
+    moment (the control message is not queued behind jobs), so the time limit is generous and the question is asked a second time
+    before the answer is no. When the question itself fails, the answer is no.
+    """
+    from dispatcherd.factories import get_control_from_settings
+
+    queue = queue or get_task_queuename()
+    for attempt in range(attempts):
+        try:
+            ctl = get_control_from_settings(default_publish_channel=queue)
+            if ctl.control_with_reply('alive', expected_replies=1, timeout=timeout):
+                return True
+        except Exception:
+            logger.exception(f'Asking whether a task pod listens on {queue} failed (attempt {attempt + 1})')
+    logger.warning(f'No task pod answered on {queue}')
+    return False
+
+
 class PubSub(object):
     def __init__(self, conn, select_timeout=None):
         self.conn = conn

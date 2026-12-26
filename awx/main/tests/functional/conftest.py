@@ -880,6 +880,14 @@ class MockCopy:
         pass
 
 
+@pytest.fixture(autouse=True)
+def task_pod_listens(request, mocker):
+    # The check before a copy asks the dispatcher over the database; no dispatcher runs in the tests. Tests of the check itself opt out.
+    if request.node.get_closest_marker('real_task_pod_check'):
+        return
+    mocker.patch('awx.api.generics.task_pod_is_listening', return_value=True)
+
+
 @pytest.fixture
 def sqlite_copy(request, mocker):
     # copy is postgres-specific, and SQLite doesn't support it; mock its

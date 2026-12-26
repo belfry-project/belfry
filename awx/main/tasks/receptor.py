@@ -1328,6 +1328,16 @@ def write_receptor_config():
             reload_receptor()
 
 
+@task(on_duplicate='discard')
+def repeat_receptor_config():
+    """Write the receptor config again now and then: the message to do so after a change of the topology can get lost in a restart.
+
+    Writing is a no-op, and receptor is not reloaded, when the config did not change.
+    """
+    if settings.IS_K8S:
+        write_receptor_config()
+
+
 @task(queue=get_task_queuename, on_duplicate='discard')
 def remove_deprovisioned_node(hostname):
     InstanceLink.objects.filter(source__hostname=hostname).update(link_state=InstanceLink.States.REMOVING)

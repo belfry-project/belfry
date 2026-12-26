@@ -497,6 +497,13 @@ DISPATCHER_SCHEDULE = {
     'awx.main.tasks.system.awx_k8s_reaper': {'task': 'awx.main.tasks.system.awx_k8s_reaper', 'schedule': 60, 'options': {'expires': 50}},
     'awx.main.tasks.system.awx_receptor_workunit_reaper': {'task': 'awx.main.tasks.system.awx_receptor_workunit_reaper', 'schedule': 60},
     'awx.main.analytics.analytics_tasks.send_subsystem_metrics': {'task': 'awx.main.analytics.analytics_tasks.send_subsystem_metrics', 'schedule': 20},
+    'awx.main.tasks.system.retry_pending_inventory_deletions': {
+        'task': 'awx.main.tasks.system.retry_pending_inventory_deletions',
+        'schedule': 300,
+        'options': {'expires': 250},
+    },
+    'awx.main.tasks.system.cleanup_orphaned_project_folders': {'task': 'awx.main.tasks.system.cleanup_orphaned_project_folders', 'schedule': 10800},
+    'awx.main.tasks.receptor.repeat_receptor_config': {'task': 'awx.main.tasks.receptor.repeat_receptor_config', 'schedule': 600, 'options': {'expires': 500}},
     'awx.main.tasks.system.cleanup_images_and_files': {'task': 'awx.main.tasks.system.cleanup_images_and_files', 'schedule': 10800},
     'awx.main.tasks.host_metrics.cleanup_host_metrics': {'task': 'awx.main.tasks.host_metrics.cleanup_host_metrics', 'schedule': 12600},
     'awx.main.tasks.host_metrics.host_metric_summary_monthly': {'task': 'awx.main.tasks.host_metrics.host_metric_summary_monthly', 'schedule': 14400},
