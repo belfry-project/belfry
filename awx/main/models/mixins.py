@@ -580,6 +580,17 @@ class WebhookMixin(models.Model):
     )
     webhook_guid = models.CharField(blank=True, max_length=128, help_text=_('Unique identifier of the event that triggered this webhook'))
 
+    def queue_webhook_status(self, status):
+        """Send the status to the git server in a task of its own, never inside the lock or transaction of a manager or a web request."""
+        if not self.webhook_credential_id:
+            return
+        from awx.main.tasks.system import send_webhook_status
+
+        try:
+            send_webhook_status.delay(self.pk, status)
+        except Exception:
+            logger.exception("Could not queue the webhook status post, the job is not affected.")
+
     def update_webhook_status(self, status):
         if not self.webhook_credential:
             return
@@ -640,7 +651,7 @@ class WebhookMixin(models.Model):
                 }
             k, v = service_header[self.webhook_service]
             headers = {k: v.format(self.webhook_credential.get_input('token')), 'Content-Type': 'application/json'}
-            response = requests.post(status_api, data=json.dumps(data), headers=headers, timeout=30)
+            response = requests.post(status_api, data=json.dumps(data), headers=headers, timeout=10)
         except Exception:
             logger.exception("Posting webhook status caused an error.")
             return

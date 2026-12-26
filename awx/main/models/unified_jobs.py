@@ -1377,8 +1377,8 @@ class UnifiedJob(
 
     def websocket_emit_status(self, status):
         connection.on_commit(lambda: self._websocket_emit_status(status))
-        if hasattr(self, 'update_webhook_status'):
-            connection.on_commit(lambda: self.update_webhook_status(status))
+        if hasattr(self, 'queue_webhook_status'):
+            connection.on_commit(lambda: self.queue_webhook_status(status))
 
     def notification_data(self):
         return dict(

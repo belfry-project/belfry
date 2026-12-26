@@ -1252,6 +1252,26 @@ def awx_periodic_scheduler():
             emit_channel_notification('schedules-changed', dict(id=schedule.id, group_name="schedules"))
 
 
+@task(queue=get_task_queuename, timeout=30)
+def send_webhook_status(unified_job_id, status):
+    """Post the status of a job that started from a webhook to the git server.
+
+    Own task with a short time limit, so a slow or hanging git server holds nothing else. A lost post does not affect the job.
+    The posts of one job go one at a time, and a pending or running post is skipped when the job has moved on:
+    the order pending, running, final stays right as far as possible.
+    """
+    with advisory_lock(f'webhook_status_{unified_job_id}', lock_session_timeout_milliseconds=30000):
+        job = UnifiedJob.objects.filter(pk=unified_job_id).first()
+        if job is None:
+            return
+        if status in ('pending', 'running') and job.status != status:
+            logger.debug(f'Skipping webhook status {status} of job {unified_job_id}, it is {job.status} now')
+            return
+        job = job.get_real_instance()
+        if hasattr(job, 'update_webhook_status'):
+            job.update_webhook_status(status)
+
+
 @task(queue=get_task_queuename, timeout=3600)
 def handle_failure_notifications(task_ids):
     """A task-ified version of the method that sends notifications."""
