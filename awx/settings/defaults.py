@@ -543,6 +543,9 @@ AWX_TASK_ENV = {}
 # Seconds a notification waits for its destination to answer
 NOTIFICATION_SEND_TIMEOUT = 30
 
+# Seconds a lookup in an external vault may take (5 to 600)
+CREDENTIAL_LOOKUP_TIME_LIMIT = 60
+
 # Additional environment variables to apply when running ansible-galaxy commands
 # to fetch Ansible content - roles and collections
 GALAXY_TASK_ENV = {'ANSIBLE_FORCE_COLOR': 'false', 'GIT_SSH_COMMAND': "ssh -o StrictHostKeyChecking=no"}

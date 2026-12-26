@@ -9,6 +9,7 @@ Two rules, used by the credential test endpoint and by lookups during jobs:
 """
 
 import threading
+import time
 from contextlib import contextmanager
 from urllib.parse import urlsplit
 
@@ -20,6 +21,9 @@ from rest_framework.exceptions import ParseError, PermissionDenied
 
 __all__ = [
     'AmbientIdentityNotAllowed',
+    'CredentialLookupError',
+    'lookup_deadline',
+    'lookup_time_limit',
     'guarded_lookup',
     'allowed_origins',
     'ambient_identity_description',
@@ -225,3 +229,62 @@ def guarded_lookup(namespace, backend_kwargs):
         yield
     finally:
         _state.active = previous
+
+
+class CredentialLookupError(Exception):
+    """A lookup in an external vault failed. The text names the credential and the field and says why, without any secret value."""
+
+
+def lookup_time_limit(maximum=None):
+    """Seconds a lookup in an external vault may take (setting CREDENTIAL_LOOKUP_TIME_LIMIT, from 5 to 600, default 60)."""
+    try:
+        value = int(getattr(settings, 'CREDENTIAL_LOOKUP_TIME_LIMIT', 60))
+    except (TypeError, ValueError):
+        value = 60
+    value = min(max(value, 5), 600)
+    return min(value, maximum) if maximum else value
+
+
+_original_send = requests.adapters.HTTPAdapter.send
+
+
+def _seconds(value, left):
+    """One value of a requests timeout, kept within the time that is left (None means: wait as long as allowed)."""
+    return left if value is None or value <= 0 else min(float(value), left)
+
+
+def _send_within_deadline(self, request, stream=False, timeout=None, verify=True, cert=None, proxies=None):
+    # Every request of the lookup that runs in this thread goes through here, also those of retries of an SDK and of its login.
+    deadline = getattr(_state, 'deadline', None)
+    if deadline is not None:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise requests.exceptions.Timeout('The lookup took longer than the time limit of %d seconds.' % _state.limit)
+        if isinstance(timeout, tuple):
+            connect, read = (timeout + (None, None))[:2]
+        elif timeout is None or isinstance(timeout, (int, float)):
+            connect = read = timeout
+        else:  # a urllib3 Timeout object
+            connect, read = getattr(timeout, 'connect_timeout', None), getattr(timeout, 'read_timeout', None)
+            connect = connect if isinstance(connect, (int, float)) else None
+            read = read if isinstance(read, (int, float)) else None
+        timeout = (_seconds(connect, left), _seconds(read, left))
+    return _original_send(self, request, stream=stream, timeout=timeout, verify=verify, cert=cert, proxies=proxies)
+
+
+if requests.adapters.HTTPAdapter.send is not _send_within_deadline:
+    requests.adapters.HTTPAdapter.send = _send_within_deadline
+
+
+@contextmanager
+def lookup_deadline(seconds):
+    """While it is active, every request that is sent by requests in this thread gets at most the time that is left (connect and
+    read), and raises requests.exceptions.Timeout when nothing is left. Other threads and code outside the block are not affected."""
+    previous = (getattr(_state, 'deadline', None), getattr(_state, 'limit', None))
+    deadline = time.monotonic() + seconds
+    if previous[0] is None or deadline < previous[0]:
+        _state.deadline, _state.limit = deadline, seconds
+    try:
+        yield
+    finally:
+        _state.deadline, _state.limit = previous

@@ -81,6 +81,7 @@ from awx.main.tasks.facts import start_fact_cache, finish_fact_cache
 from awx.main.tasks.system import update_smart_memberships_for_inventory, update_inventory_computed_fields, events_processed_hook
 from awx.main.exceptions import AwxTaskError, PolicyEvaluationError, PostRunError, ReceptorNodeNotFound
 from awx.main.utils.ansible import read_ansible_config
+from awx.main.utils.external_credentials import AmbientIdentityNotAllowed, CredentialLookupError
 from awx.main.utils.safe_yaml import safe_dump, sanitize_jinja
 from awx.main.utils.common import (
     update_scm_url,
@@ -915,6 +916,9 @@ class BaseTask(object):
             self.runner_callback.delay_update(job_explanation=str(exc), result_traceback=str(exc))
         except ReceptorNodeNotFound as exc:
             self.runner_callback.delay_update(job_explanation=str(exc))
+        except (CredentialLookupError, AmbientIdentityNotAllowed) as exc:
+            # names the credential and the field, never a secret value
+            self.runner_callback.delay_update(job_explanation=str(exc), result_traceback=str(exc))
         except (DatabaseError, InterfaceError):
             # What the run still needed from the database is unknown, so the job is saved as error, never as successful,
             # and says why.

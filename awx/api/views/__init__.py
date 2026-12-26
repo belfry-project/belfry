@@ -106,7 +106,7 @@ from awx.main.utils import (
 )
 from awx.main.utils.encryption import encrypt_value
 from awx.main.utils.proxy import get_client_hosts
-from awx.main.utils.external_credentials import RESERVED_METADATA_KEYS, guarded_lookup, prepare_test_inputs
+from awx.main.utils.external_credentials import RESERVED_METADATA_KEYS, guarded_lookup, lookup_deadline, lookup_time_limit, prepare_test_inputs
 from awx.main.utils.api_tokens import record_token_activity
 from awx.main.utils.filters import SmartFilter
 from awx.main.utils.plugins import compute_cloud_inventory_sources
@@ -1815,7 +1815,8 @@ class OIDCCredentialTestMixin:
     def _call_backend_with_error_handling(self, plugin, backend_kwargs, response_body, namespace=None, inputs=None):
         """Call credential backend and handle errors."""
         try:
-            with guarded_lookup(namespace, backend_kwargs), set_environ(**settings.AWX_TASK_ENV):
+            # the web server stops a request after 115 seconds: the test is stopped before that
+            with lookup_deadline(lookup_time_limit(maximum=100)), guarded_lookup(namespace, backend_kwargs), set_environ(**settings.AWX_TASK_ENV):
                 plugin.backend(**backend_kwargs)
                 return Response(response_body, status=status.HTTP_202_ACCEPTED)
         except requests.exceptions.HTTPError as exc:

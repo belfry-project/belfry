@@ -146,6 +146,24 @@ register(
 )
 
 register(
+    'CREDENTIAL_LOOKUP_TIME_LIMIT',
+    field_class=fields.IntegerField,
+    min_value=5,
+    max_value=600,
+    default=60,
+    label=_('Time limit of a lookup in an external vault'),
+    help_text=_(
+        'Number of seconds a lookup of a secret in an external vault (HashiCorp Vault, Azure Key Vault, and others) may take, including '
+        'its login and its retries. A job whose lookup takes longer fails and says which credential and field it was. '
+        'This covers what is sent with the requests library; AWS Secrets Manager has its own time limits that are not changed here. '
+        'The test of a credential in the web interface is stopped after at most 100 seconds.'
+    ),
+    category=_('System'),
+    category_slug='system',
+    unit=_('seconds'),
+)
+
+register(
     'CREDENTIAL_LOOKUP_AMBIENT_AUTH_ALLOW_LIST',
     field_class=fields.StringListField,
     default=[],
