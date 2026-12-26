@@ -1,7 +1,7 @@
 import functools
 import json
 
-from .stdout import monitor, monitor_workflow
+from .stdout import monitor, monitor_workflow, TIMEOUT_RC
 from .utils import CustomRegistryMeta, color_enabled
 from awxkit import api
 from awxkit.config import config
@@ -55,7 +55,11 @@ class Launchable(object):
         if with_pk:
             parser.choices[self.action].add_argument('id', type=functools.partial(pk_or_name, None, self.resource, page=self.page), help='')
         parser.choices[self.action].add_argument('--monitor', action='store_true', help='If set, prints stdout of the launched job until it finishes.')
-        parser.choices[self.action].add_argument('--action-timeout', type=int, help='If set with --monitor or --wait, time out waiting on job completion.')
+        parser.choices[self.action].add_argument(
+            '--action-timeout',
+            type=int,
+            help='If set with --monitor or --wait, time out waiting on job completion. The job keeps running and the command exits with code 3.',
+        )
         parser.choices[self.action].add_argument('--wait', action='store_true', help='If set, waits until the launched job finishes.')
         parser.choices[self.action].add_argument(
             '--interval',
@@ -74,24 +78,32 @@ class Launchable(object):
         if kwargs.get('monitor') or kwargs.get('wait'):
             monitor_kwargs = {'print_stdout': bool(not kwargs.get('wait'))}
             for key in ('action_timeout', 'interval'):
-                if key in kwargs:
+                if kwargs.get(key):
                     monitor_kwargs[key] = kwargs[key]
             status = mon(response, self.page.connection.session, **monitor_kwargs)
             if status:
                 response.json['status'] = status
                 if status in ('failed', 'error'):
                     setattr(response, 'rc', 1)
-                if status in ('canceled'):
+                if status in ('canceled',):
                     setattr(response, 'rc', 2)
+            if getattr(response, 'timed_out', False):
+                # --action-timeout ran out: the job did not finish, which is not success
+                setattr(response, 'rc', TIMEOUT_RC)
         return response
 
-    def perform(self, **kwargs):
-        monitor_kwargs = {
+    @staticmethod
+    def monitor_options(kwargs):
+        """Take the options of --monitor and --wait out of the options that are sent to the API."""
+        return {
             'monitor': kwargs.pop('monitor', False),
             'wait': kwargs.pop('wait', False),
             'action_timeout': kwargs.pop('action_timeout', False),
             'interval': kwargs.pop('interval', 5),
         }
+
+    def perform(self, **kwargs):
+        monitor_kwargs = self.monitor_options(kwargs)
         response = self.page.get().related.get(self.action).post(kwargs)
         self.monitor(response, **monitor_kwargs)
         return response
@@ -114,11 +126,7 @@ class BulkJobLaunch(Launchable, CustomAction):
         Launchable.add_arguments(self, parser, resource_options_parser, with_pk=False)
 
     def perform(self, **kwargs):
-        monitor_kwargs = {
-            'monitor': kwargs.pop('monitor', False),
-            'wait': kwargs.pop('wait', False),
-            'action_timeout': kwargs.pop('action_timeout', False),
-        }
+        monitor_kwargs = self.monitor_options(kwargs)
         response = self.page.get().job_launch.post(kwargs)
         self.monitor(response, **monitor_kwargs)
         return response
@@ -228,10 +236,7 @@ class AdhocCommandLaunch(Launchable, CustomAction):
         Launchable.add_arguments(self, parser, resource_options_parser, with_pk=False)
 
     def perform(self, **kwargs):
-        monitor_kwargs = {
-            'monitor': kwargs.pop('monitor', False),
-            'wait': kwargs.pop('wait', False),
-        }
+        monitor_kwargs = self.monitor_options(kwargs)
         response = self.page.post(kwargs)
         self.monitor(response, **monitor_kwargs)
         return response
