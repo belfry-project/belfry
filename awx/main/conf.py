@@ -15,6 +15,7 @@ from awx.conf import fields, register, register_validate
 from awx.main.models import ExecutionEnvironment
 from awx.main.constants import SUBSCRIPTION_USAGE_MODEL_UNIQUE_HOSTS
 from awx.main.utils.external_credentials import normalize_origin
+from awx.main.utils.external_logging import LOGGING_SETTINGS, logging_problems
 from awx.main.tasks.policy import OPA_AUTH_TYPES
 
 logger = logging.getLogger('awx.main.conf')
@@ -744,6 +745,8 @@ register(
     field_class=fields.IntegerField,
     allow_null=True,
     default=None,
+    min_value=1,
+    max_value=65535,
     label=_('Logging Aggregator Port'),
     help_text=_('Port on Logging Aggregator to send logs to (if required and not provided in Logging Aggregator).'),
     category=_('Logging'),
@@ -848,6 +851,8 @@ register(
     'LOG_AGGREGATOR_TCP_TIMEOUT',
     field_class=fields.IntegerField,
     default=5,
+    min_value=0,
+    max_value=3600,
     label=_('TCP Connection Timeout'),
     help_text=_('Number of seconds for a TCP connection to external log aggregator to timeout. Applies to HTTPS and TCP log aggregator protocols.'),
     category=_('Logging'),
@@ -888,6 +893,7 @@ register(
     field_class=fields.IntegerField,
     default=131072,
     min_value=1,
+    max_value=1000000000,
     label=_('Maximum number of messages that can be stored in the log action queue'),
     help_text=_(
         'Defines how large the rsyslog action queue can grow in number of messages '
@@ -905,6 +911,7 @@ register(
     field_class=fields.IntegerField,
     default=1,
     min_value=1,
+    max_value=1000000,
     label=_('Maximum disk persistence for rsyslogd action queuing (in GB)'),
     help_text=_(
         'Amount of data to store (in gigabytes) if an rsyslog action takes time '
@@ -1197,6 +1204,25 @@ def logging_validate(serializer, attrs):
 
 
 register_validate('logging', logging_validate)
+
+
+def logging_values_validate(serializer, attrs):
+    """The changed values must be usable in the rsyslog configuration: no new line, a real port, a host name or an IP address."""
+    if not serializer.instance or not hasattr(serializer.instance, 'LOG_AGGREGATOR_HOST'):
+        return attrs
+    values = {name: attrs[name] for name in LOGGING_SETTINGS if name in attrs}
+    # the host has to fit the protocol: check it again when the protocol changes
+    if 'LOG_AGGREGATOR_HOST' in values and 'LOG_AGGREGATOR_PROTOCOL' not in values:
+        values['LOG_AGGREGATOR_PROTOCOL'] = getattr(serializer.instance, 'LOG_AGGREGATOR_PROTOCOL', 'https')
+    if 'LOG_AGGREGATOR_PROTOCOL' in values and 'LOG_AGGREGATOR_HOST' not in values:
+        values['LOG_AGGREGATOR_HOST'] = getattr(serializer.instance, 'LOG_AGGREGATOR_HOST', None)
+    problems = logging_problems(values)
+    if problems:
+        raise serializers.ValidationError({name: [reason] for name, reason in problems.items()})
+    return attrs
+
+
+register_validate('logging', logging_values_validate, only_changed=True)
 
 
 def csrf_trusted_origins_validate(serializer, attrs):

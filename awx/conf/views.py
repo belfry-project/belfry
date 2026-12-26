@@ -30,7 +30,7 @@ from awx.main.tasks.system import clear_setting_cache
 from awx.conf.models import Setting
 from awx.conf.serializers import SettingCategorySerializer, SettingSingletonSerializer
 from awx.conf import settings_registry
-from awx.main.utils.external_logging import reconfigure_rsyslog
+from awx.main.utils.external_logging import reconfigure_rsyslog, saved_logging_problems
 from ansible_base.lib.utils.schema import extend_schema_if_available
 
 SettingCategory = collections.namedtuple('SettingCategory', ('url', 'slug', 'name'))
@@ -170,6 +170,11 @@ class SettingLoggingTest(GenericAPIView):
         enabled = getattr(settings, 'LOG_AGGREGATOR_ENABLED', False)
         if not enabled:
             return Response({'error': 'Logging not enabled'}, status=status.HTTP_409_CONFLICT)
+
+        # Saved values that are not valid leave external logging off (see construct_rsyslog_conf_template): say so instead of reporting success
+        problems = saved_logging_problems()
+        if problems:
+            return Response({'error': ' '.join(f'{name}: {reason}' for name, reason in sorted(problems.items()))}, status=status.HTTP_400_BAD_REQUEST)
 
         # Send test message to configured logger based on db settings
         try:
