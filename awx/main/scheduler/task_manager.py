@@ -780,13 +780,19 @@ class TaskManager(TaskBase):
             # Maybe we should schedule another TaskManager run
             return
         timeout_message = _("The approval node {name} ({pk}) has expired after {timeout} seconds.").format(name=task.name, pk=task.pk, timeout=task.timeout)
-        logger.warning(timeout_message)
-        task.timed_out = True
-        task.status = 'failed'
+        with transaction.atomic():
+            # A decision that was made while we were looking at the expired approvals keeps standing: check under a lock
+            current = WorkflowApproval.objects.select_for_update().filter(pk=task.pk).values_list('status', flat=True).first()
+            if current != 'pending':
+                logger.info(f"The approval node {task.name} ({task.pk}) was decided before its time limit was handled, leaving it as it is.")
+                return
+            logger.warning(timeout_message)
+            task.timed_out = True
+            task.status = 'failed'
+            task.job_explanation = timeout_message
+            task.save(update_fields=['status', 'job_explanation', 'timed_out'])
         task.send_approval_notification('timed_out')
         task.websocket_emit_status(task.status)
-        task.job_explanation = timeout_message
-        task.save(update_fields=['status', 'job_explanation', 'timed_out'])
 
     def get_expired_workflow_approvals(self):
         # timeout of 0 indicates that it never expires
