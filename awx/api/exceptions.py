@@ -11,9 +11,9 @@ from rest_framework.exceptions import ValidationError
 class ActiveJobConflict(ValidationError):
     status_code = 409
 
-    def __init__(self, active_jobs):
+    def __init__(self, active_jobs, message=None):
         # During APIException.__init__(), Django Rest Framework
         # turn everything in self.detail into string by using force_str.
         # Declare detail afterwards circumvent this behavior.
         super(ActiveJobConflict, self).__init__()
-        self.detail = {"error": _("Resource is being used by running jobs."), "active_jobs": active_jobs}
+        self.detail = {"error": message or _("Resource is being used by running jobs."), "active_jobs": active_jobs}
