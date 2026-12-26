@@ -129,8 +129,9 @@ register(
 
 register(
     'NOTIFICATION_SEND_TIMEOUT',
-    field_class=fields.IntegerField,
+    field_class=fields.IntegerFieldWithInputLimit,  # a larger value saved before the limit existed is still used
     min_value=1,
+    max_value=3600,
     default=30,
     label=_('Notification Send Timeout'),
     help_text=_(

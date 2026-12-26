@@ -6,7 +6,7 @@ import urllib.parse as urlparse
 from collections import OrderedDict
 
 # Django
-from django.core.validators import URLValidator, DomainNameValidator, _lazy_re_compile
+from django.core.validators import MaxValueValidator, URLValidator, DomainNameValidator, _lazy_re_compile
 from django.utils.translation import gettext_lazy as _
 
 # Django REST Framework
@@ -44,6 +44,25 @@ class IntegerField(IntegerField):
         if ret == '' and self.allow_null and not getattr(self, 'allow_blank', False):
             return None
         return ret
+
+
+class IntegerFieldWithInputLimit(IntegerField):
+    """An integer whose upper limit (max_value) applies to what is entered, not to what is already stored.
+
+    A setting that had no upper limit before may hold a larger value. Reading it must keep working, instead of the value being
+    refused as invalid and replaced by the default. The field that checks input is part of a serializer (it has a parent); the
+    field that reads a stored value is not.
+    """
+
+    def run_validators(self, value):
+        if self.parent is not None:
+            return super().run_validators(value)
+        validators = self.validators
+        self.validators = [validator for validator in validators if not isinstance(validator, MaxValueValidator)]
+        try:
+            return super().run_validators(value)
+        finally:
+            self.validators = validators
 
 
 class StringListField(ListField):
