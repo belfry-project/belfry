@@ -557,7 +557,11 @@ class JobNotificationMixin(object):
                     def send_it(local_nt=nt, local_msg=msg, local_body=body):
                         def _func():
                             try:
-                                send_notifications.delay([local_nt.generate_notification(local_msg, local_body).id], job_id=self.id)
+                                notification = local_nt.generate_notification(local_msg, local_body)
+                                # Linked here and not only in the task: a task that never starts (lost message) is sent later by the sweeper,
+                                # which does not know the job.
+                                self.notifications.add(notification)
+                                send_notifications.delay([notification.id], job_id=self.id)
                             except Exception:
                                 logger.exception(
                                     "Could not queue notification template %s (id %s) for %s %s", local_nt.name, local_nt.id, self.__class__.__name__, self.id
