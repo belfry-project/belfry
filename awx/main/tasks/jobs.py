@@ -209,9 +209,14 @@ def with_path_cleanup(f):
 NOT_THE_JOBS_FAULT = (DispatcherCancel, DispatcherExit, OperationalError, InterfaceError)
 
 
-def _fail_undispatchable_job(uj, explanation):
-    """Fail one waiting job that cannot be handed to the dispatcher, so the other waiting jobs go on."""
-    if not UnifiedJob.objects.filter(pk=uj.pk, status='waiting').update(status='failed', job_explanation=explanation, start_args='', finished=now()):
+def _fail_undispatchable_job(uj, explanation, from_status='waiting', **extra_filters):
+    """Fail one job that cannot be started (it is waiting and cannot be handed to the dispatcher, or its start never arrived).
+
+    The status is changed only when the job is still in from_status, so a job that started in the meantime is left alone.
+    """
+    if not UnifiedJob.objects.filter(pk=uj.pk, status=from_status, **extra_filters).update(
+        status='failed', job_explanation=explanation, start_args='', finished=now()
+    ):
         return
     uj.refresh_from_db()
     uj.websocket_emit_status('failed')
@@ -232,7 +237,7 @@ def dispatch_waiting_jobs(binder):
                 if not kwargs:
                     kwargs = {}
                 binder.control('run', data={'task': serialize_task(uj._get_task_class()), 'args': [uj.id], 'kwargs': kwargs, 'uuid': uj.celery_task_id})
-                UnifiedJob.objects.filter(pk=uj.pk, status='waiting').update(status='running', start_args='')
+                UnifiedJob.objects.filter(pk=uj.pk, status='waiting').update(status='running', start_args='', modified=now())
         except NOT_THE_JOBS_FAULT:
             raise
         except Exception as exc:
@@ -738,14 +743,18 @@ class BaseTask(object):
         """
 
         if not self.instance:  # Used to skip fetch for local runs
+            # The job is claimed with one conditional update: it runs only when it has not started and is not finished or canceled.
+            # A message that arrives twice, or after the job was failed or canceled, does not run it (again), and changes nothing.
+            # The status is "running" from dispatch_waiting_jobs, but may still be "waiting" if the worker picked this up before the
+            # status update landed.
+            claimed = UnifiedJob.objects.filter(pk=pk, started__isnull=True, status__in=('running', 'waiting')).update(
+                status='running', started=now(), start_args=''
+            )
+            if not claimed:
+                logger.error(f'Not starting task pk={pk}: it is finished, canceled or already started')
+                return
             # Load the instance
             self.instance = self.update_model(pk)
-
-        # status should be "running" from dispatch_waiting_jobs,
-        # but may still be "waiting" if the worker picked this up before the status update landed.
-        if self.instance.status == 'waiting':
-            UnifiedJob.objects.filter(pk=pk).update(status="running", start_args='')
-            self.instance.refresh_from_db()
 
         if self.instance.status != 'running':
             logger.error(f'Not starting {self.instance.status} task pk={pk} because its status "{self.instance.status}" is not expected')
