@@ -343,9 +343,14 @@ def update_scm_url(scm_type, url, username=True, password=True, check_special_ca
     netloc = '@'.join(filter(None, [netloc, hostname]))
     if parts.port:
         netloc = ':'.join([netloc, str(parts.port)])
+    # a user name, a host or a whole address that starts with a dash is read by git and ssh as an option, not as what it should be
+    if (netloc_username or '').startswith('-') or (hostname or '').startswith('-'):
+        raise ValueError(_('Invalid %s URL') % scm_type)
     new_url = urllib.parse.urlunsplit([parts.scheme, netloc, parts.path, parts.query, parts.fragment])
     if scp_format and parts.scheme == 'git+ssh':
         new_url = new_url.replace('git+ssh://', '', 1).replace('/', ':', 1)
+    if new_url.lstrip().startswith('-'):
+        raise ValueError(_('Invalid %s URL') % scm_type)
     return new_url
 
 
@@ -1276,3 +1281,21 @@ def get_auto_max_workers():
     auto_max += 7
 
     return auto_max
+
+
+def scm_source_path(project_path, source_path):
+    """The path of an inventory source inside its project, relative to the project root ('' is the root itself).
+
+    An empty value and '/' mean the root of the project. Any other absolute path, and a path that leaves the project by '..' or
+    through a link (the real path is compared), raises ValueError.
+    """
+    value = (source_path or '').strip()
+    if value in ('', '/'):
+        return ''
+    if value.startswith('/'):
+        raise ValueError(_('The path of the inventory source must stay inside the project.'))
+    root = os.path.realpath(project_path)
+    target = os.path.realpath(os.path.join(root, value))
+    if os.path.commonpath([root, target]) != root:
+        raise ValueError(_('The path of the inventory source must stay inside the project.'))
+    return value

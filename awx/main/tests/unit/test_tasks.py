@@ -870,7 +870,7 @@ class TestJobCredentials(TestJobExecution):
         args = task.build_args(job, private_data_dir, passwords)
 
         assert 'secret' in expect_passwords.values()
-        assert '-u bob' in ' '.join(args)
+        assert '--user=bob' in ' '.join(args)
         if expected_flag:
             assert expected_flag in ' '.join(args)
 
@@ -969,9 +969,9 @@ class TestJobCredentials(TestJobExecution):
         assert vault_passwords[r'Vault password \(dotted.name\):\s*?$'] == 'pass@dotted.name'  # noqa
         assert vault_passwords[r'Vault password:\s*?$'] == ''  # noqa
         assert '--ask-vault-pass' not in ' '.join(args)
-        assert '--vault-id dev@prompt' in ' '.join(args)
-        assert '--vault-id prod@prompt' in ' '.join(args)
-        assert '--vault-id dotted.name@prompt' in ' '.join(args)
+        assert '--vault-id=dev@prompt' in ' '.join(args)
+        assert '--vault-id=prod@prompt' in ' '.join(args)
+        assert '--vault-id=dotted.name@prompt' in ' '.join(args)
 
     def test_multi_vault_id_conflict(self, job, mock_me):
         task = jobs.RunJob()
@@ -1003,8 +1003,8 @@ class TestJobCredentials(TestJobExecution):
         assert vault_passwords[r'Vault password \(dev\):\s*?$'] == 'provided-at-launch@dev'  # noqa
         assert vault_passwords[r'Vault password:\s*?$'] == ''  # noqa
         assert '--ask-vault-pass' not in ' '.join(args)
-        assert '--vault-id dev@prompt' in ' '.join(args)
-        assert '--vault-id prod@prompt' in ' '.join(args)
+        assert '--vault-id=dev@prompt' in ' '.join(args)
+        assert '--vault-id=prod@prompt' in ' '.join(args)
 
     @pytest.mark.parametrize(
         'authorize, expected_authorize',

@@ -166,7 +166,7 @@
         description: Source for Test inventory
         inventory: "{{ project_inv }}"
         source_project: "{{ demo_project_name }}"
-        source_path: "/inventories/inventory.ini"
+        source_path: "inventories/inventory.ini"
         overwrite: true
         source: scm
       register: project_inv_source_result

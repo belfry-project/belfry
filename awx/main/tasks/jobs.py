@@ -25,6 +25,8 @@ from django.utils.timezone import now
 # Shared code for the AWX platform
 from awx_plugins.interfaces._temporary_private_container_api import CONTAINER_ROOT, get_incontainer_path
 from django.utils.translation import gettext_lazy as _
+
+from awx.main.validators import starts_with_dash
 from rest_framework.exceptions import PermissionDenied
 
 # Runner
@@ -85,6 +87,7 @@ from awx.main.utils.ansible import read_ansible_config
 from awx.main.utils.external_credentials import AmbientIdentityNotAllowed, CredentialLookupError
 from awx.main.utils.safe_yaml import safe_dump, sanitize_jinja
 from awx.main.utils.common import (
+    scm_source_path,
     update_scm_url,
     extract_ansible_vars,
     get_awx_version,
@@ -1381,7 +1384,7 @@ class RunJob(SourceControlMixin, BaseTask):
         args = []
         if job.job_type == 'check':
             args.append('--check')
-        args.extend(['-u', sanitize_jinja(ssh_username)])
+        args.append('--user=%s' % sanitize_jinja(ssh_username))
         if 'ssh_password' in passwords:
             args.append('--ask-pass')
         if job.become_enabled:
@@ -1389,9 +1392,9 @@ class RunJob(SourceControlMixin, BaseTask):
         if job.diff_mode:
             args.append('--diff')
         if become_method:
-            args.extend(['--become-method', sanitize_jinja(become_method)])
+            args.append('--become-method=%s' % sanitize_jinja(become_method))
         if become_username:
-            args.extend(['--become-user', sanitize_jinja(become_username)])
+            args.append('--become-user=%s' % sanitize_jinja(become_username))
         if 'become_password' in passwords:
             args.append('--ask-become-pass')
 
@@ -1403,8 +1406,7 @@ class RunJob(SourceControlMixin, BaseTask):
                 else:
                     # split only on the first dot in case the vault ID itself contains a dot
                     vault_id = k.split('.', 1)[1]
-                    args.append('--vault-id')
-                    args.append('{}@prompt'.format(vault_id))
+                    args.append('--vault-id={}@prompt'.format(vault_id))
 
         if job.forks:
             if settings.MAX_FORKS > 0 and job.forks > settings.MAX_FORKS:
@@ -1415,11 +1417,11 @@ class RunJob(SourceControlMixin, BaseTask):
         if job.force_handlers:
             args.append('--force-handlers')
         if job.limit:
-            args.extend(['-l', job.limit])
+            args.append('--limit=%s' % job.limit)
         if job.verbosity:
             args.append('-%s' % ('v' * min(5, job.verbosity)))
         if job.job_tags:
-            args.extend(['-t', job.job_tags])
+            args.append('--tags=%s' % job.job_tags)
         if job.skip_tags:
             args.append('--skip-tags=%s' % job.skip_tags)
         if job.start_at_task:
@@ -1431,6 +1433,8 @@ class RunJob(SourceControlMixin, BaseTask):
         return self.instance.use_fact_cache
 
     def build_playbook_path_relative_to_cwd(self, job, private_data_dir):
+        if starts_with_dash(job.playbook):
+            raise RuntimeError('The playbook starts with a dash and is not run.')
         return job.playbook
 
     def build_extra_vars_file(self, job, private_data_dir):
@@ -1665,7 +1669,7 @@ class RunProjectUpdate(BaseTask):
         if getattr(settings, 'PROJECT_UPDATE_VVV', False):
             args.append('-vvv')
         if project_update.job_tags:
-            args.extend(['-t', project_update.job_tags])
+            args.append('--tags=%s' % project_update.job_tags)
         return args
 
     @staticmethod
@@ -1684,6 +1688,11 @@ class RunProjectUpdate(BaseTask):
         return hashlib.sha256(json.dumps(servers).encode()).hexdigest()
 
     def build_extra_vars_file(self, project_update, private_data_dir):
+        # data saved earlier can hold values that git would read as options: stop before they reach git
+        for label, value in (('branch', project_update.scm_branch), ('refspec', project_update.scm_refspec), ('address', project_update.scm_url)):
+            if starts_with_dash(value):
+                raise RuntimeError(f'The {label} of the project starts with a dash and is not used. Correct it in the project.')
+
         extra_vars = {}
         scm_url, extra_vars_new = self._build_scm_url_extra_vars(project_update)
         extra_vars.update(extra_vars_new)
@@ -2098,7 +2107,8 @@ class RunInventoryUpdate(SourceControlMixin, BaseTask):
         return env
 
     def write_args_file(self, private_data_dir, args):
-        return self.write_private_data_file(private_data_dir, 'args', ' '.join(args))
+        # the runner splits this file again like a shell does: every value is quoted so it stays one argument
+        return self.write_private_data_file(private_data_dir, 'args', ansible_runner.utils.args2cmdline(*args))
 
     def build_args(self, inventory_update, private_data_dir, passwords):
         """Build the command line argument list for running an inventory
@@ -2139,8 +2149,7 @@ class RunInventoryUpdate(SourceControlMixin, BaseTask):
         # Added this in order to allow older versions of ansible-inventory https://github.com/ansible/ansible/pull/79596
         # limit should be usable in ansible-inventory 2.15+
         if inventory_update.limit:
-            args.append('--limit')
-            args.append(inventory_update.limit)
+            args.append('--limit=%s' % inventory_update.limit)
 
         args.append('--output')
         args.append(os.path.join(CONTAINER_ROOT, 'artifacts', str(inventory_update.id), 'output.json'))
@@ -2181,7 +2190,13 @@ class RunInventoryUpdate(SourceControlMixin, BaseTask):
             self.write_private_data_file(private_data_dir, injector.filename, content, sub_dir='inventory', file_permissions=0o700)
             rel_path = os.path.join('inventory', injector.filename)
         elif src == 'scm':
-            rel_path = os.path.join('project', inventory_update.source_path)
+            # an absolute path, '..' or a link that leaves the project would make ansible-inventory read a file of the container
+            # (looked up in the copy that ansible-inventory uses: the shared project directory can be on another branch)
+            project_path = os.path.join(private_data_dir, 'project')
+            try:
+                rel_path = os.path.join('project', scm_source_path(project_path, inventory_update.source_path))
+            except ValueError as e:
+                raise RuntimeError(str(e)) from None
 
         return rel_path
 
@@ -2385,7 +2400,7 @@ class RunAdHocCommand(BaseTask):
         args = []
         if ad_hoc_command.job_type == 'check':
             args.append('--check')
-        args.extend(['-u', sanitize_jinja(ssh_username)])
+        args.append('--user=%s' % sanitize_jinja(ssh_username))
         if 'ssh_password' in passwords:
             args.append('--ask-pass')
         # We only specify sudo/su user and password if explicitly given by the
@@ -2393,9 +2408,9 @@ class RunAdHocCommand(BaseTask):
         if ad_hoc_command.become_enabled:
             args.append('--become')
         if become_method:
-            args.extend(['--become-method', sanitize_jinja(become_method)])
+            args.append('--become-method=%s' % sanitize_jinja(become_method))
         if become_username:
-            args.extend(['--become-user', sanitize_jinja(become_username)])
+            args.append('--become-user=%s' % sanitize_jinja(become_username))
         if 'become_password' in passwords:
             args.append('--ask-become-pass')
 
@@ -2407,6 +2422,8 @@ class RunAdHocCommand(BaseTask):
             args.append('-%s' % ('v' * min(5, ad_hoc_command.verbosity)))
 
         if ad_hoc_command.limit:
+            if starts_with_dash(ad_hoc_command.limit):
+                raise ValueError(_('The limit of an ad hoc command must not start with a dash.'))
             args.append(ad_hoc_command.limit)
         else:
             args.append('all')
@@ -2481,7 +2498,8 @@ class RunSystemJob(BaseTask):
         return args
 
     def write_args_file(self, private_data_dir, args):
-        return self.write_private_data_file(private_data_dir, 'args', ' '.join(args))
+        # the runner splits this file again like a shell does: every value is quoted so it stays one argument
+        return self.write_private_data_file(private_data_dir, 'args', ansible_runner.utils.args2cmdline(*args))
 
     def build_env(self, instance, private_data_dir, private_data_files=None):
         base_env = super(RunSystemJob, self).build_env(instance, private_data_dir, private_data_files=private_data_files)

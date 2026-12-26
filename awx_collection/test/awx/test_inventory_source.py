@@ -26,7 +26,7 @@ def project(base_inventory):
 
 @pytest.mark.django_db
 def test_inventory_source_create(run_module, admin_user, base_inventory, project):
-    source_path = '/var/lib/awx/example_source_path/'
+    source_path = 'example_source_path/'
     result = run_module(
         'inventory_source',
         dict(name='foo', inventory=base_inventory.name, state='present', source='scm', source_path=source_path, source_project=project.name),
@@ -163,7 +163,7 @@ def test_scm_source_needs_project(run_module, admin_user, base_inventory):
     result = run_module(
         'inventory_source',
         dict(
-            name='SCM inventory without project', inventory=base_inventory.name, state='present', source='scm', source_path='/var/lib/awx/example_source_path/'
+            name='SCM inventory without project', inventory=base_inventory.name, state='present', source='scm', source_path='example_source_path/'
         ),
         admin_user,
     )
