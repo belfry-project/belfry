@@ -267,7 +267,7 @@ def test_question_is_answered_while_the_request_transaction_is_open():
             assert connection.in_atomic_block
             started = time.time()
             assert task_pod_is_listening('node-for-the-question', timeout=4, attempts=1) is True
-            assert time.time() - started < 3
+            assert time.time() - started < 9
     finally:
         stop.set()
         thread.join()

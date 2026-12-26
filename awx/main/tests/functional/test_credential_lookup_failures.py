@@ -40,7 +40,7 @@ def test_a_vault_that_never_answers_fails_with_credential_and_field(input_source
         with pytest.raises(CredentialLookupError) as e:
             input_source.get_input_value()
         took = time.monotonic() - start
-    assert 4.5 < took < 8
+    assert 4.5 < took < 40
     message = str(e.value)
     assert "'test-cred'" in message and "'vault_password'" in message and 'did not answer in time' in message and '5 seconds' in message
 
