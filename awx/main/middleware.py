@@ -18,6 +18,7 @@ from django.shortcuts import redirect
 from django.utils.deprecation import MiddlewareMixin
 from django.urls import reverse, resolve
 
+from awx.external_auth.session import session_allowed
 from awx.main import migrations
 from awx.main.utils.profiling import AWXProfiler
 from awx.main.utils.common import memoize
@@ -127,6 +128,21 @@ class DisableLocalAuthMiddleware(MiddlewareMixin):
             if request.session.get(BACKEND_SESSION_KEY) == 'ansible_base.authentication.backend.AnsibleBaseAuth':
                 return
 
+            logout(request)
+
+
+class ExternalLoginSessionMiddleware(MiddlewareMixin):
+    """
+    A session made by an external login method (OIDC, SAML) ends when that method is disabled or deleted or when the link of the
+    user to it is removed. API tokens are not affected: a request with a token is not a session request.
+    """
+
+    def process_request(self, request):
+        user = request.user
+        if not user.pk:
+            return
+        if not session_allowed(request.session, user):
+            logger.info('Ended the session of user %s: the login method it was made with can no longer be used', user.pk)
             logout(request)
 
 

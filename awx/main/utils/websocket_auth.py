@@ -15,6 +15,7 @@ from rest_framework.settings import api_settings
 from ansible_base.lib.channels.middleware import DrfAuthMiddleware as LibraryDrfAuthMiddleware, _http_key
 
 from awx.api.authentication import enforce_token_restrictions
+from awx.external_auth.session import session_allowed
 
 logger = logging.getLogger('awx.main.utils.websocket_auth')
 
@@ -37,6 +38,9 @@ def _get_authenticated_user(scope: dict):
 class DrfAuthMiddleware(LibraryDrfAuthMiddleware):
     async def __call__(self, scope, receive, send):
         session_user = await get_session_user(scope)
+        # a session made by a login method that is switched off, or that the user is no longer linked to, is not a login
+        if session_user and session_user.is_authenticated and not await database_sync_to_async(session_allowed)(scope['session'], session_user):
+            session_user = None
         if session_user and session_user.is_authenticated:
             user = session_user
         else:

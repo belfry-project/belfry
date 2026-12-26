@@ -106,3 +106,51 @@ def keep_unreadable_secrets():
 
     from_db.__func__._external_auth_guard = True
     Authenticator.from_db = from_db
+
+
+def _is_false(value):
+    """Does the API read `value` as false? The field of the library does (also 'False' and 'FALSE' as text)."""
+    from rest_framework.exceptions import ValidationError as FieldError
+    from rest_framework.fields import BooleanField
+
+    try:
+        return BooleanField().to_internal_value(value) is False
+    except (FieldError, TypeError):
+        return False
+
+
+def protect_own_login_method():
+    """With local login switched off, an administrator may not switch off the login method of their own session when they have no other way in.
+
+    The library only refuses to switch off the last enabled login method. Without this, an administrator who signed in with one of
+    two methods and switches it off ends their own session at the next request, and can only come back through the other method
+    if they have an account there. Local login is off, so the only repair would be `awx-manage enable_local_authentication`.
+    """
+    from django.utils.translation import gettext_lazy as _
+    from rest_framework.exceptions import ValidationError
+
+    from ansible_base.authentication.views import AuthenticatorViewSet
+
+    from awx.external_auth.session import session_depends_on
+
+    original = AuthenticatorViewSet.update
+    if getattr(original, '_external_auth_guard', False):
+        return
+
+    @functools.wraps(original)
+    def update(self, request, *args, **kwargs):
+        if settings.DISABLE_LOCAL_AUTH and _is_false(request.data.get('enabled')):
+            instance = self.get_object()
+            if instance.enabled and session_depends_on(request.session, request.user, instance.pk):
+                raise ValidationError(
+                    {
+                        'enabled': _(
+                            'You are signed in with this login method and have no link to another enabled one, and local login is switched off. '
+                            'Switching it off would lock you out. Sign in with another method, or switch local login on first.'
+                        )
+                    }
+                )
+        return original(self, request, *args, **kwargs)
+
+    update._external_auth_guard = True
+    AuthenticatorViewSet.update = update
