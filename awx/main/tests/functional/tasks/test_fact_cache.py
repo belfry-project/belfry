@@ -317,3 +317,70 @@ class TestFinishFactCacheUntrustedSummary:
         os.utime(fact_file, (write_time - 100, write_time - 100))
         finish_fact_cache(inv.hosts, artifacts_dir=artifacts_dir, inventory_id=inv.id, facts_write_time=write_time)
         assert Host.objects.get(name='plain').ansible_facts == {}
+
+
+@pytest.mark.django_db
+class TestFinishFactCacheOlderFacts:
+    """Facts of a long job that were gathered before the facts of a job that ended earlier must not replace those."""
+
+    def _job_gathers(self, inv, artifacts_dir, facts, gathered_ago):
+        write_time = start_fact_cache(inv.hosts.all(), artifacts_dir=artifacts_dir, timeout=0, inventory_id=inv.id)
+        fact_file = os.path.join(artifacts_dir, 'fact_cache', 'target')
+        with open(fact_file, 'w') as f:
+            json.dump(facts, f)
+        gathered = time.time() - gathered_ago
+        os.utime(fact_file, (gathered, gathered))
+        return write_time
+
+    def test_older_facts_do_not_overwrite_newer_facts(self, organization, tmp_path):
+        inv = Inventory.objects.create(organization=organization, name='older-facts-inv')
+        host = inv.hosts.create(name='target')
+        long_job = tmp_path / 'long'
+        long_job.mkdir()
+        # the long job gathered 100 s ago and ends now; a shorter job gathered 10 s ago and saved its facts
+        write_time = self._job_gathers(inv, str(long_job), {'from': 'long job'}, gathered_ago=100)
+        Host.objects.filter(pk=host.pk).update(ansible_facts={'from': 'short job'}, ansible_facts_modified=now() - timedelta(seconds=10))
+        finish_fact_cache(inv.hosts, artifacts_dir=str(long_job), inventory_id=inv.id, facts_write_time=write_time - 200)
+        assert Host.objects.get(pk=host.pk).ansible_facts == {'from': 'short job'}
+
+    def test_newer_facts_of_a_long_job_replace_older_facts_and_keep_the_gather_time(self, organization, tmp_path):
+        inv = Inventory.objects.create(organization=organization, name='newer-facts-inv')
+        host = inv.hosts.create(name='target')
+        long_job = tmp_path / 'long'
+        long_job.mkdir()
+        # the short job saved its facts at the end of its run, but gathered them before the long job did
+        write_time = self._job_gathers(inv, str(long_job), {'from': 'long job'}, gathered_ago=10)
+        Host.objects.filter(pk=host.pk).update(ansible_facts={'from': 'short job'}, ansible_facts_modified=now() - timedelta(seconds=100))
+        before = now()
+        finish_fact_cache(inv.hosts, artifacts_dir=str(long_job), inventory_id=inv.id, facts_write_time=write_time - 200)
+        host = Host.objects.get(pk=host.pk)
+        assert host.ansible_facts == {'from': 'long job'}
+        assert before - timedelta(seconds=15) < host.ansible_facts_modified < before - timedelta(seconds=5)
+
+    def test_facts_cleared_by_a_long_job_do_not_remove_facts_saved_after_it_got_its_facts(self, organization, tmp_path):
+        inv = Inventory.objects.create(organization=organization, name='clear-inv')
+        host = inv.hosts.create(name='target')
+        Host.objects.filter(pk=host.pk).update(ansible_facts={'old': True}, ansible_facts_modified=now() - timedelta(hours=2))
+        long_job = tmp_path / 'long'
+        long_job.mkdir()
+        write_time = start_fact_cache(inv.hosts.all(), artifacts_dir=str(long_job), timeout=0, inventory_id=inv.id)
+        for name in os.listdir(os.path.join(str(long_job), 'fact_cache')):
+            os.remove(os.path.join(str(long_job), 'fact_cache', name))
+        # the job was created long before it got its facts; another job saved facts after the long job got its facts
+        job_created = now() - timedelta(hours=3)
+        Host.objects.filter(pk=host.pk).update(ansible_facts={'new': True}, ansible_facts_modified=now() + timedelta(seconds=1))
+        finish_fact_cache(inv.hosts, artifacts_dir=str(long_job), inventory_id=inv.id, job_created=job_created, facts_write_time=write_time)
+        assert Host.objects.get(pk=host.pk).ansible_facts == {'new': True}
+
+    def test_facts_cleared_by_a_job_remove_facts_that_were_saved_before_it_got_its_facts(self, organization, tmp_path):
+        inv = Inventory.objects.create(organization=organization, name='clear-old-inv')
+        host = inv.hosts.create(name='target')
+        # facts saved after the job was created, but before the job got them
+        Host.objects.filter(pk=host.pk).update(ansible_facts={'old': True}, ansible_facts_modified=now() - timedelta(minutes=1))
+        job = tmp_path / 'job'
+        job.mkdir()
+        write_time = start_fact_cache(inv.hosts.all(), artifacts_dir=str(job), timeout=0, inventory_id=inv.id)
+        for name in os.listdir(os.path.join(str(job), 'fact_cache')):
+            os.remove(os.path.join(str(job), 'fact_cache', name))
+        finish_fact_cache(inv.hosts, artifacts_dir=str(job), inventory_id=inv.id, job_created=now() - timedelta(hours=1), facts_write_time=write_time)
+        assert Host.objects.get(pk=host.pk).ansible_facts == {}
