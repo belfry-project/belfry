@@ -16,10 +16,11 @@ def _fernet(secret_key):
         return Fernet256()
 
 
-def reencrypt_authenticators(old_key, new_key):
+def reencrypt_authenticators(old_key, new_key, problems=None):
     """Re-encrypt the secrets of all login methods. Returns the names of the login methods that were skipped.
 
     A login method is skipped when its plugin can't be imported: without the plugin it is not known which fields hold a secret.
+    A value that can't be read is added to `problems` as (type, id, field) when a list is given (the value is never shown); otherwise the error is raised.
     """
     old, new = _fernet(old_key), _fernet(new_key)
     skipped = []
@@ -33,13 +34,26 @@ def reencrypt_authenticators(old_key, new_key):
         changed = False
         for field in fields:
             if configuration.get(field):
-                configuration[field] = new.encrypt_string(old.decrypt_string(configuration[field]))
+                try:
+                    configuration[field] = new.encrypt_string(old.decrypt_string(configuration[field]))
+                except Exception:
+                    if problems is None:
+                        raise
+                    problems.append(('Authenticator', pk, field))
+                    continue
                 changed = True
         if changed:
             Authenticator.objects.filter(pk=pk).update(configuration=configuration)
 
     for pk, extra_data in list(AuthenticatorUser.objects.values_list('pk', 'extra_data')):
         if isinstance(extra_data, str) and old.is_encrypted_string(extra_data)[0]:
-            AuthenticatorUser.objects.filter(pk=pk).update(extra_data=new.encrypt_string(old.decrypt_string(extra_data)))
+            try:
+                value = new.encrypt_string(old.decrypt_string(extra_data))
+            except Exception:
+                if problems is None:
+                    raise
+                problems.append(('AuthenticatorUser', pk, 'extra_data'))
+                continue
+            AuthenticatorUser.objects.filter(pk=pk).update(extra_data=value)
 
     return skipped

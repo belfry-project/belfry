@@ -1,9 +1,11 @@
 import json
+from io import StringIO
 
 from cryptography.fernet import InvalidToken
 from django.test.utils import override_settings
 from django.conf import settings
 from django.core.management import call_command
+from django.core.management.base import CommandError
 import os
 import pytest
 
@@ -211,3 +213,247 @@ class TestArchivedOAuth2Applications:
 
     def test_without_archive_table(self):
         call_command('regenerate_secret_key')
+
+
+JUNK = '$encrypted$not-a-real-token-xyzzy'
+
+
+def _survey_values(key, **by_name):
+    return {name: encrypt_value(value, pk=None, secret_key=key) for name, value in by_name.items()}
+
+
+@pytest.fixture(autouse=True)
+def _no_managed_credential_types(db):
+    # With migrations the managed credential types already exist, the fixtures below create their own
+    models.CredentialType.objects.all().delete()
+
+
+@pytest.fixture
+def secret_objects(organization, project, inventory, credentialtype_ssh):
+    """One object of every kind that keeps the answer to a password question of a survey, plus credentials."""
+    key = settings.SECRET_KEY
+    jt = models.JobTemplate.objects.create(name='jt', project=project, inventory=inventory, playbook='helloworld.yml', organization=organization)
+    wfjt = models.WorkflowJobTemplate.objects.create(name='wfjt', organization=organization)
+    wfj = models.WorkflowJob.objects.create(name='wfj', workflow_job_template=wfjt)
+    job = models.Job.objects.create(name='job', job_template=jt, project=project, inventory=inventory, playbook='helloworld.yml')
+    marker = {'pw': '$encrypted$'}
+
+    def data(secret):
+        return {'pw': encrypt_value(secret, pk=None, secret_key=key), 'plain': 'visible'}
+
+    objs = {
+        'schedule': models.Schedule.objects.create(
+            name='s',
+            unified_job_template=jt,
+            rrule='DTSTART:20300101T000000Z RRULE:FREQ=DAILY;INTERVAL=1',
+            extra_data=data('schedule-secret'),
+            survey_passwords=marker,
+        ),
+        'wfjt_node': models.WorkflowJobTemplateNode.objects.create(
+            workflow_job_template=wfjt, identifier='n1', unified_job_template=jt, extra_data=data('wfjt-node-secret'), survey_passwords=marker
+        ),
+        'wfj_node': models.WorkflowJobNode.objects.create(
+            workflow_job=wfj, identifier='n1', unified_job_template=jt, extra_data=data('wfj-node-secret'), survey_passwords=marker
+        ),
+        'launch_config': models.JobLaunchConfig.objects.create(job=job, extra_data=data('launch-config-secret'), survey_passwords=marker),
+    }
+    objs['plain_cred'] = models.Credential.objects.create(
+        credential_type=credentialtype_ssh, name='plain', inputs={'username': 'u', 'password': 'plainpw', 'become_password': 'plainbecome'}
+    )
+    objs['ask_cred'] = models.Credential.objects.create(
+        credential_type=credentialtype_ssh, name='ask', inputs={'username': 'u', 'password': 'ASK', 'become_password': 'ASK', 'ssh_key_unlock': 'ASK'}
+    )
+    return objs
+
+
+SECRETS = {
+    'schedule': 'schedule-secret',
+    'wfjt_node': 'wfjt-node-secret',
+    'wfj_node': 'wfj-node-secret',
+    'launch_config': 'launch-config-secret',
+}
+
+
+def _raw_extra_secret(obj):
+    return type(obj).objects.get(pk=obj.pk).extra_data['pw']
+
+
+def _read_extra(obj, key):
+    return decrypt_value(get_encryption_key('value', None, secret_key=key), _raw_extra_secret(obj))
+
+
+@pytest.mark.django_db
+class TestSecretsOfSurveysAndAsk:
+    def test_answers_in_extra_data_are_reencrypted(self, secret_objects):
+        old_key = settings.SECRET_KEY
+        new_key = call_command('regenerate_secret_key')
+        for name, secret in SECRETS.items():
+            obj = secret_objects[name]
+            assert _read_extra(obj, new_key) == secret, name
+            with pytest.raises(InvalidToken):
+                _read_extra(obj, old_key)
+            assert type(obj).objects.get(pk=obj.pk).extra_data['plain'] == 'visible'
+            assert type(obj).objects.get(pk=obj.pk).survey_passwords == {'pw': '$encrypted$'}
+
+    def test_ask_stays_ask_and_passwords_are_reencrypted(self, secret_objects):
+        new_key = call_command('regenerate_secret_key')
+        ask = models.Credential.objects.get(pk=secret_objects['ask_cred'].pk)
+        assert ask.inputs['password'] == 'ASK' and ask.inputs['become_password'] == 'ASK' and ask.inputs['ssh_key_unlock'] == 'ASK'
+        plain = models.Credential.objects.get(pk=secret_objects['plain_cred'].pk)
+        with override_settings(SECRET_KEY=new_key):
+            assert plain.get_input('password') == 'plainpw'
+            assert plain.get_input('become_password') == 'plainbecome'
+
+    def test_value_that_can_not_be_read_stops_everything_and_changes_nothing(self, secret_objects, capsys):
+        bad = secret_objects['plain_cred']
+        models.Credential.objects.filter(pk=bad.pk).update(inputs={'username': 'u', 'password': JUNK})
+        bad_schedule = secret_objects['schedule']
+        models.Schedule.objects.filter(pk=bad_schedule.pk).update(extra_data={'pw': JUNK})
+        before = {n: _raw_extra_secret(secret_objects[n]) for n in ('wfjt_node', 'wfj_node', 'launch_config')}
+        before_cred = dict(models.Credential.objects.values_list('pk', 'inputs'))
+
+        with pytest.raises(CommandError) as e:
+            call_command('regenerate_secret_key')
+
+        message = str(e.value)
+        assert f'Credential {bad.pk}, field password' in message
+        assert f'Schedule {bad_schedule.pk}, field extra_data, password question pw' in message
+        assert 'xyzzy' not in message and 'not-a-real-token' not in message
+        assert 'Nothing was changed' in message
+        # nothing was changed: the readable values still use the old key
+        for name, raw in before.items():
+            assert _raw_extra_secret(secret_objects[name]) == raw
+            assert _read_extra(secret_objects[name], settings.SECRET_KEY) == SECRETS[name]
+        assert dict(models.Credential.objects.values_list('pk', 'inputs')) == before_cred
+
+    def test_dry_run_changes_nothing_and_gives_no_key(self, secret_objects):
+        raw = _raw_extra_secret(secret_objects['schedule'])
+        result = call_command('regenerate_secret_key', '--dry-run')
+        assert not result
+        assert _raw_extra_secret(secret_objects['schedule']) == raw
+
+    def test_dry_run_reports_unreadable_values(self, secret_objects):
+        models.Schedule.objects.filter(pk=secret_objects['schedule'].pk).update(extra_data={'pw': JUNK})
+        with pytest.raises(CommandError):
+            call_command('regenerate_secret_key', '--dry-run')
+
+
+def _damage_ask(credential, key):
+    """What an older run of the command did: the text ASK was encrypted like a password."""
+    inputs = dict(models.Credential.objects.get(pk=credential.pk).inputs)
+    for field in ('password', 'become_password', 'ssh_key_unlock'):
+        inputs[field] = _encrypt_for(credential, field, 'ASK', key)
+    models.Credential.objects.filter(pk=credential.pk).update(inputs=inputs)
+
+
+def _encrypt_for(credential, field, value, key):
+    from types import SimpleNamespace
+
+    return encrypt_field(SimpleNamespace(pk=credential.pk, inputs={field: value}), field, secret_key=key)
+
+
+@pytest.mark.django_db
+class TestRepairOfEarlierRuns:
+    def test_ask_is_set_back_during_a_normal_run(self, secret_objects):
+        ask = secret_objects['ask_cred']
+        _damage_ask(ask, settings.SECRET_KEY)
+        assert models.Credential.objects.get(pk=ask.pk).inputs['password'].startswith(PREFIX)
+        call_command('regenerate_secret_key')
+        inputs = models.Credential.objects.get(pk=ask.pk).inputs
+        assert (inputs['password'], inputs['become_password'], inputs['ssh_key_unlock']) == ('ASK', 'ASK', 'ASK')
+
+    def test_repair_only_sets_ask_back_and_changes_nothing_else(self, secret_objects):
+        ask = secret_objects['ask_cred']
+        _damage_ask(ask, settings.SECRET_KEY)
+        plain_before = models.Credential.objects.get(pk=secret_objects['plain_cred'].pk).inputs
+        schedule_before = _raw_extra_secret(secret_objects['schedule'])
+        key = settings.SECRET_KEY
+        result = call_command('regenerate_secret_key', '--repair-only')
+        assert not result  # no new key
+        inputs = models.Credential.objects.get(pk=ask.pk).inputs
+        assert (inputs['password'], inputs['become_password'], inputs['ssh_key_unlock']) == ('ASK', 'ASK', 'ASK')
+        assert models.Credential.objects.get(pk=secret_objects['plain_cred'].pk).inputs == plain_before
+        assert _raw_extra_secret(secret_objects['schedule']) == schedule_before
+        assert settings.SECRET_KEY == key
+
+    def test_repair_only_dry_run_shows_but_does_not_repair(self, secret_objects):
+        ask = secret_objects['ask_cred']
+        _damage_ask(ask, settings.SECRET_KEY)
+        before = models.Credential.objects.get(pk=ask.pk).inputs
+        out = StringIO()
+        call_command('regenerate_secret_key', '--repair-only', '--dry-run', stdout=out)
+        assert f'Credential {ask.pk}: field password set back to "ASK"' in out.getvalue()
+        assert models.Credential.objects.get(pk=ask.pk).inputs == before
+
+    def _missed_by_old_run(self, secret_objects):
+        """Installation that changed the key with an older version: the answers are still under the key from before."""
+        older_key = 'the-key-from-before-the-earlier-run'
+        for name, secret in SECRETS.items():
+            obj = secret_objects[name]
+            type(obj).objects.filter(pk=obj.pk).update(extra_data={'pw': encrypt_value(secret, pk=None, secret_key=older_key), 'plain': 'visible'})
+        return older_key
+
+    def test_repair_only_reencrypts_answers_with_the_old_key_from_the_environment(self, secret_objects, monkeypatch):
+        older_key = self._missed_by_old_run(secret_objects)
+        monkeypatch.setenv('TOWER_OLD_SECRET_KEY', older_key)
+        out = StringIO()
+        call_command('regenerate_secret_key', '--repair-only', stdout=out)
+        for name, secret in SECRETS.items():
+            assert _read_extra(secret_objects[name], settings.SECRET_KEY) == secret
+        assert older_key not in out.getvalue()
+
+    def test_repair_only_without_the_old_key_leaves_the_answers_alone(self, secret_objects, monkeypatch):
+        monkeypatch.delenv('TOWER_OLD_SECRET_KEY', raising=False)
+        self._missed_by_old_run(secret_objects)
+        before = _raw_extra_secret(secret_objects['schedule'])
+        call_command('regenerate_secret_key', '--repair-only')
+        assert _raw_extra_secret(secret_objects['schedule']) == before
+
+    def test_normal_run_with_the_old_key_moves_all_answers_to_the_new_key(self, secret_objects, monkeypatch):
+        older_key = self._missed_by_old_run(secret_objects)
+        # one answer is already right (saved after the earlier run)
+        fine = secret_objects['wfj_node']
+        models.WorkflowJobNode.objects.filter(pk=fine.pk).update(extra_data={'pw': encrypt_value('wfj-node-secret', pk=None)})
+        monkeypatch.setenv('TOWER_OLD_SECRET_KEY', older_key)
+        new_key = call_command('regenerate_secret_key')
+        for name, secret in SECRETS.items():
+            assert _read_extra(secret_objects[name], new_key) == secret, name
+
+    def test_old_key_that_does_not_fit_stops_with_a_message(self, secret_objects, monkeypatch):
+        self._missed_by_old_run(secret_objects)
+        monkeypatch.setenv('TOWER_OLD_SECRET_KEY', 'a-wrong-key')
+        with pytest.raises(CommandError) as e:
+            call_command('regenerate_secret_key', '--repair-only')
+        assert 'a-wrong-key' not in str(e.value)
+        assert 'Schedule' in str(e.value) and 'WorkflowJobNode' in str(e.value)
+
+
+@pytest.mark.django_db
+class TestUnreadableAnswersInOldJobs:
+    """Launch configurations of jobs and nodes of finished workflow jobs can not be repaired by anybody: they must not block the key change."""
+
+    @staticmethod
+    def _break(obj):
+        type(obj).objects.filter(pk=obj.pk).update(extra_data={'pw': encrypt_value('x', pk=None, secret_key='a-key-that-is-gone'), 'plain': 'visible'})
+
+    def test_old_job_data_is_left_counted_and_the_run_goes_on(self, secret_objects):
+        models.WorkflowJob.objects.filter(pk=secret_objects['wfj_node'].workflow_job_id).update(status='successful')
+        self._break(secret_objects['launch_config'])
+        self._break(secret_objects['wfj_node'])
+        broken = {n: _raw_extra_secret(secret_objects[n]) for n in ('launch_config', 'wfj_node')}
+        err = StringIO()
+        new_key = call_command('regenerate_secret_key', stderr=err)
+        assert new_key
+        assert '2 password answer(s)' in err.getvalue() and 'a-key-that-is-gone' not in err.getvalue()
+        for name, raw in broken.items():
+            assert _raw_extra_secret(secret_objects[name]) == raw  # left as it was
+        for name in ('schedule', 'wfjt_node'):
+            assert _read_extra(secret_objects[name], new_key) == SECRETS[name]
+
+    @pytest.mark.parametrize('name', ['schedule', 'wfjt_node', 'wfj_node'])
+    def test_other_objects_still_stop_the_command(self, secret_objects, name):
+        # the workflow job of wfj_node is still new, not finished
+        self._break(secret_objects[name])
+        with pytest.raises(CommandError) as e:
+            call_command('regenerate_secret_key')
+        assert type(secret_objects[name]).__name__ in str(e.value)

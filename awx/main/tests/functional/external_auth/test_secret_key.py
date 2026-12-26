@@ -70,3 +70,18 @@ def test_regenerate_secret_key_warns_about_login_methods_without_plugin(make_aut
     raw = Authenticator.objects.filter(pk=good.pk).values_list('configuration', flat=True).get()['SECRET']
     assert _fernet(new).decrypt_string(raw) == 's3cret'
     assert Authenticator.objects.filter(pk=broken.pk).values_list('configuration', flat=True).get() == {'SECRET': 'x'}
+
+
+def test_regenerate_stops_when_a_login_method_secret_can_not_be_read(authenticator):
+    from django.core.management.base import CommandError
+
+    raw = Authenticator.objects.filter(pk=authenticator.pk).values_list('configuration', flat=True).get()
+    # encrypted with another key, as after a restore of a database without its key
+    unreadable = _fernet('some-other-key').encrypt_string('x')
+    Authenticator.objects.filter(pk=authenticator.pk).update(configuration={**raw, 'SECRET': unreadable})
+    with pytest.raises(CommandError) as e:
+        call_command('regenerate_secret_key')
+    assert f'Authenticator {authenticator.pk}, field SECRET' in str(e.value)
+    assert unreadable.split('$')[-1] not in str(e.value)
+    # nothing was changed
+    assert Authenticator.objects.filter(pk=authenticator.pk).values_list('configuration', flat=True).get()['SECRET'] == unreadable
