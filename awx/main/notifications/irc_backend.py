@@ -13,8 +13,6 @@ from awx.main.notifications.base import AWXBaseEmailBackend, send_timeout
 from awx.main.notifications.custom_notification_base import CustomNotificationBase
 
 logger = logging.getLogger('awx.main.notifications.irc_backend')
-# Seconds to wait for the server to welcome the client and take the messages, after the connection is made
-DELIVERY_TIMEOUT = 60
 
 
 def _irc():
@@ -50,6 +48,7 @@ class IrcBackend(AWXBaseEmailBackend, CustomNotificationBase):
         self.password = password if password != "" else None
         self.use_ssl = use_ssl
         self.connection = None
+        self.deadline = None  # the whole send (connect, welcome and delivery) has the time of NOTIFICATION_SEND_TIMEOUT
 
     def _wrap_socket(self, sock):
         # ssl.wrap_socket was removed in Python 3.12. It never verified the certificate (CERT_NONE, no host name check),
@@ -62,7 +61,8 @@ class IrcBackend(AWXBaseEmailBackend, CustomNotificationBase):
     def _connect(self, server_address):
         # irc.connection.Factory has no timeout, so a server that accepts the connection and then says nothing
         # (or never finishes the TLS handshake) would block the worker for ever
-        sock = socket.create_connection(server_address, timeout=send_timeout())
+        remaining = send_timeout() if self.deadline is None else max(self.deadline - time.monotonic(), 0.1)
+        sock = socket.create_connection(server_address, timeout=remaining)
         if self.use_ssl:
             try:
                 return self._wrap_socket(sock)
@@ -113,6 +113,7 @@ class IrcBackend(AWXBaseEmailBackend, CustomNotificationBase):
         self.channels_sent += 1
 
     def send_messages(self, messages):
+        self.deadline = time.monotonic() + send_timeout()
         if self.connection is None:
             self.open()
         if self.connection is None:
@@ -126,11 +127,8 @@ class IrcBackend(AWXBaseEmailBackend, CustomNotificationBase):
                 self.channels[r].append(m)
         self.connection.add_global_handler("welcome", self.on_connect)
         self.connection.add_global_handler("join", self.on_join)
-        start_time = time.time()
-        process_time = time.time()
-        while self.channels_sent < len(self.channels) and (process_time - start_time) < DELIVERY_TIMEOUT:
+        while self.channels_sent < len(self.channels) and time.monotonic() < self.deadline:
             self.reactor.process_once(0.1)
-            process_time = time.time()
         self.reactor.disconnect_all()
         if self.channels_sent < len(self.channels) and not self.fail_silently:
             raise Exception(
