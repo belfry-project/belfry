@@ -977,7 +977,11 @@ class WorkflowApproval(UnifiedJob, JobNotificationMixin):
                     def send_it(local_nt=nt, local_subject=notification_subject, local_body=notification_body):
                         def _func():
                             try:
-                                send_notifications.delay([local_nt.generate_notification(local_subject, local_body).id], job_id=self.id)
+                                notification = local_nt.generate_notification(local_subject, local_body)
+                                # Linked here and not only in the task: a task that never starts (lost message) is sent later by the sweeper,
+                                # which does not know the job.
+                                self.notifications.add(notification)
+                                send_notifications.delay([notification.id], job_id=self.id)
                             except Exception:
                                 logger.exception("Could not queue notification template %s (id %s) for approval %s", local_nt.name, local_nt.id, self.id)
 
