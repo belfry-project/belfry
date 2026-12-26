@@ -326,10 +326,6 @@ class CLI(object):
         else:
             parsed, extra = self.parser.parse_known_args()
 
-        if extra and self.verbose:
-            # If extraneous arguments were provided, warn the user
-            cprint('{}: unrecognized arguments: {}'.format(self.parser.prog, ' '.join(extra)), 'yellow', file=self.stdout)
-
         # build a dictionary of all of the _valid_ flags specified on the
         # command line so we can pass them on to the underlying awxkit call
         # we ignore special global flags like `--help` and `--conf.xyz`, and
@@ -338,6 +334,21 @@ class CLI(object):
         # request we'll make (e.g., --username="Joe", --verbosity=3)
         parsed = parsed.__dict__
         parsed = dict((k, v) for k, v in parsed.items() if (v is not None and k not in ('help', 'resource') and not k.startswith('conf.')))
+
+        # Options that do not exist were ignored here, which gave unfiltered results or a missing field
+        # without a word. A filter of the API (a field with a lookup, like --name__icontains) is passed on.
+        if extra and not from_sphinx:
+            filters, unknown = self._split_extra_arguments(extra, parsed.get('action'), parser)
+            if unknown and parsed.get('action') == 'list':
+                cprint(
+                    '{} {} list: unknown option {}. See: awx {} list --help'.format(self.parser.prog, self.resource, ', '.join(unknown), self.resource),
+                    'red',
+                    file=sys.stderr,
+                )
+                raise SystemExit(2)
+            if unknown:
+                cprint('{}: ignoring unknown option {}'.format(self.parser.prog, ', '.join(unknown)), 'yellow', file=sys.stderr)
+            parsed.update(filters)
 
         # if `id` is one of the arguments, it's a detail view
         if 'id' in parsed:
@@ -367,6 +378,46 @@ class CLI(object):
             return page.post(parsed)
 
         return getattr(page, self.method)(**parsed)
+
+    def _split_extra_arguments(self, extra, action, parser):
+        """Split the arguments that no parser knew into (filters of the API, unknown options)."""
+        known = set(self.parser._option_string_actions)  # the global options may stand after the resource
+        fields = set()
+        for method in ('GET', 'POST', 'PUT'):
+            fields.update(k for k, v in parser.options.get(method, {}).items() if v.get('filterable') is not False)
+        fields.update(('search', 'page', 'page_size'))
+
+        filters, unknown = {}, []
+        i = 0
+        while i < len(extra):
+            token = extra[i]
+            i += 1
+            if not token.startswith('-') or token == '-' or token[1:2].isdigit():
+                continue
+            name, has_value, value = token.partition('=')
+            if name in known or not name.startswith('--'):
+                if name not in known:
+                    unknown.append(token)
+                continue
+            key = name[2:]
+            base = key
+            while base.split('__')[0] in ('or', 'and', 'not') and '__' in base:
+                base = base.split('__', 1)[1]
+            if action == 'list' and base.split('__')[0] in fields:
+                if not has_value:
+                    if i < len(extra) and not extra[i].startswith('--'):
+                        value = extra[i]
+                        i += 1
+                    else:
+                        unknown.append(token)
+                        continue
+                if key in filters:
+                    filters[key] = (filters[key] if isinstance(filters[key], list) else [filters[key]]) + [value]
+                else:
+                    filters[key] = value
+            else:
+                unknown.append(token)
+        return filters, unknown
 
     def parse_args(self, argv, env=None):
         """Configure the global parser.ArgumentParser object and apply
