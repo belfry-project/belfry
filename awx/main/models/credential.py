@@ -9,6 +9,11 @@ from importlib.metadata import entry_points
 import re
 from types import SimpleNamespace
 
+# dispatcherd
+from dispatcherd.worker.exceptions import DispatcherCancel, DispatcherExit
+
+import requests
+
 # Django
 from django.apps.config import AppConfig
 from django.apps.registry import Apps
@@ -47,7 +52,7 @@ from awx.main.models.rbac import (
 from awx.main.models import Team, Organization
 from awx.main.utils import encrypt_field
 from awx.main.utils.lazy_registry import LazyLoadDict
-from awx.main.utils.external_credentials import guarded_lookup
+from awx.main.utils.external_credentials import AmbientIdentityNotAllowed, CredentialLookupError, guarded_lookup, lookup_deadline, lookup_time_limit
 
 __all__ = ['Credential', 'CredentialType', 'CredentialInputSource', 'build_safe_env']
 
@@ -572,6 +577,15 @@ class ManagedCredentialType(SimpleNamespace):
     registry = None  # initialized as LazyLoadDict after load_credentials is defined
 
 
+def _exception_chain(exc):
+    """The exception and everything that caused it."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        yield exc
+        exc = exc.__cause__ or exc.__context__
+
+
 class CredentialInputSource(PrimordialModel):
     class Meta:
         app_label = 'main'
@@ -647,8 +661,35 @@ class CredentialInputSource(PrimordialModel):
                 if value is not None:
                     backend_kwargs[field['id']] = value
 
-        with guarded_lookup(self.source_credential.credential_type.namespace, backend_kwargs), set_environ(**settings.AWX_TASK_ENV):
-            return backend(**backend_kwargs)
+        limit = lookup_time_limit()
+        try:
+            with (
+                lookup_deadline(limit),
+                guarded_lookup(self.source_credential.credential_type.namespace, backend_kwargs),
+                set_environ(**settings.AWX_TASK_ENV),
+            ):
+                return backend(**backend_kwargs)
+        except (AmbientIdentityNotAllowed, DispatcherCancel, DispatcherExit):
+            raise
+        except Exception as exc:
+            # A canceled job is not a failed lookup. The signal can arrive inside a plugin that turns it into an error of its own.
+            for link in _exception_chain(exc):
+                if isinstance(link, (DispatcherCancel, DispatcherExit)):
+                    raise link
+            raise CredentialLookupError(self._lookup_failure_text(exc, backend_kwargs, limit)) from exc
+
+    def _lookup_failure_text(self, exc, backend_kwargs, limit):
+        """Names the credential and the field, and says why. Never a secret value: the values of secret inputs are cut out of the reason."""
+        what = "Credential '%s' (id %s), field '%s'" % (self.target_credential.name, self.target_credential_id, self.input_field_name)
+        if any(isinstance(link, (requests.exceptions.Timeout, TimeoutError)) for link in _exception_chain(exc)):
+            return "%s: the vault did not answer in time (limit %d seconds)." % (what, limit)
+        reason = ' '.join(str(exc).split())
+        secret_ids = self.source_credential.credential_type.secret_fields
+        for name in secret_ids:
+            value = backend_kwargs.get(name)
+            if isinstance(value, str) and len(value) > 2:
+                reason = reason.replace(value, '***')
+        return "%s: the lookup failed (%s: %s)" % (what, type(exc).__name__, reason[:300])
 
     def get_absolute_url(self, request=None):
         view_name = 'api:credential_input_source_detail'
