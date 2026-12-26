@@ -8,6 +8,7 @@ import time
 from urllib.parse import urlparse
 
 import requests
+from django.utils.translation import gettext_lazy as _
 from requests.exceptions import RequestException
 
 from awx.main.notifications.base import AWXBaseEmailBackend, describe_request_error, request_timeout, send_timeout
@@ -45,12 +46,21 @@ class WebhookBackend(AWXBaseEmailBackend, CustomNotificationBase):
 
     def format_body(self, body):
         # expect body to be a string representing a dict
+        if isinstance(body, str) and not body.strip():
+            return {}  # an empty body is sent as an empty JSON object, on purpose
         try:
             potential_body = json.loads(body)
-            if isinstance(potential_body, dict):
-                body = potential_body
-        except json.JSONDecodeError:
-            body = {}
+        except json.JSONDecodeError as e:
+            # Not sent as {} and shown as successful: nobody would notice that the destination got nothing of the message.
+            raise ValueError(
+                _(
+                    "The body of the webhook message is not valid JSON ({reason}). Look at the body template of this notification template. "
+                    "A value that comes from the job and can hold quotes or other special characters must be written with the tojson filter, "
+                    'for example {{"text": {{{{ job.name | tojson }}}}}} (without quotes around it).'
+                ).format(reason=_('%(msg)s, line %(line)d column %(col)d') % {'msg': e.msg, 'line': e.lineno, 'col': e.colno})
+            ) from None
+        if isinstance(potential_body, dict):
+            body = potential_body
         return body
 
     def send_messages(self, messages):
