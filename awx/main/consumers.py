@@ -13,6 +13,7 @@ from channels.generic.websocket import AsyncJsonWebsocketConsumer
 from channels.layers import get_channel_layer
 from channels.db import database_sync_to_async
 
+from awx.external_auth.session import session_allowed, session_allowed_cached
 from awx.main.utils.redis import get_redis_client_async
 
 logger = logging.getLogger('awx.main.consumers')
@@ -123,6 +124,17 @@ class RelayConsumer(AsyncJsonWebsocketConsumer):
 
 
 class EventConsumer(AsyncJsonWebsocketConsumer):
+    async def login_is_valid(self):
+        """A connection made with a session of an external login method ends when that method is switched off (see awx.external_auth.session)."""
+        session, user = self.scope.get('session'), self.scope['user']
+        if session is None or session_allowed_cached(session, user):
+            return True
+        if await database_sync_to_async(session_allowed)(session, user):
+            return True
+        await self.send_json({"close": True})
+        await self.close()
+        return False
+
     async def connect(self):
         user = self.scope['user']
         if user and not user.is_anonymous:
@@ -171,6 +183,8 @@ class EventConsumer(AsyncJsonWebsocketConsumer):
         from awx.main.access import consumer_access, CONSUMER_GLOBAL_GROUPS
 
         user = self.scope['user']
+        if not await self.login_is_valid():
+            return
         xrftoken = data.get('xrftoken')
         if not xrftoken or XRF_KEY not in self.scope["session"] or xrftoken != self.scope["session"][XRF_KEY]:
             logger.error(f"access denied to channel, XRF mismatch for {user.username}")
@@ -225,7 +239,8 @@ class EventConsumer(AsyncJsonWebsocketConsumer):
             await self.send_json({"groups_current": list(new_groups), "groups_left": list(old_groups), "groups_joined": list(new_groups_exclusive)})
 
     async def internal_message(self, event):
-        await self.send(event['text'])
+        if await self.login_is_valid():
+            await self.send(event['text'])
 
 
 def run_sync(func):
