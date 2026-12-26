@@ -6,6 +6,7 @@ import copy
 import json
 import re
 import sys
+import time
 import urllib.parse
 
 from jinja2 import sandbox, StrictUndefined
@@ -36,6 +37,7 @@ from rest_framework import serializers
 # AWX
 from awx.main.utils.filters import SmartFilter
 from cryptography.fernet import InvalidToken
+from dispatcherd.worker.exceptions import DispatcherCancel, DispatcherExit
 
 from awx.main.utils.encryption import encrypt_value, decrypt_value, get_encryption_key, is_reserved_secret, reserved_secret_message, UnreadableSecret
 from awx.main.validators import validate_ssh_private_key
@@ -655,6 +657,26 @@ class CredentialTypeInputField(JSONSchemaField):
                     )
 
 
+TEMPLATE_MAX_OUTPUT = 1000000
+TEMPLATE_MAX_SECONDS = 5
+
+
+class CheckedSandbox(sandbox.ImmutableSandboxedEnvironment):
+    """The sandbox of the templates of credential types. It also refuses a repetition or a power that would use gigabytes of memory."""
+
+    intercepted_binops = frozenset(['*', '**'])
+
+    def call_binop(self, context, operator, left, right):
+        if operator == '*':
+            for text, count in ((left, right), (right, left)):
+                if isinstance(text, (str, bytes, list, tuple)) and isinstance(count, int) and len(text) * count > TEMPLATE_MAX_OUTPUT:
+                    raise OverflowError(_('a repetition makes more than %d characters') % TEMPLATE_MAX_OUTPUT)
+        elif operator == '**':
+            if isinstance(left, int) and isinstance(right, int) and right > 1 and abs(left) > 1 and right * abs(left).bit_length() > 100000:
+                raise OverflowError(_('a number that is too large'))
+        return super().call_binop(context, operator, left, right)
+
+
 class CredentialTypeInjectorField(JSONSchemaField):
     """
     Used to validate JSON for
@@ -762,9 +784,27 @@ class CredentialTypeInjectorField(JSONSchemaField):
                 template_name = template_name.split('.')[1]
                 setattr(valid_namespace['tower'].filename, template_name, 'EXAMPLE_FILENAME')
 
+        required = set(model_instance.inputs.get('required', []))
+        optional = [field['id'] for field in model_instance.inputs.get('fields', []) if field['id'] not in required]
+        # What the job sees when an optional field is empty: the field is missing from the namespace (a switch is False).
+        empty_cases = [optional] if len(optional) > 1 else []
+        empty_cases += [[name] for name in optional]
+        switches = {field['id'] for field in model_instance.inputs.get('fields', []) if field.get('type') == 'boolean'}
+
+        def render(environment, tmpl, namespace):
+            started = time.monotonic()
+            size = 0
+            for chunk in environment.from_string(tmpl).generate(namespace):
+                size += len(chunk)
+                if size > TEMPLATE_MAX_OUTPUT:
+                    raise OverflowError(_('the result is longer than %d characters') % TEMPLATE_MAX_OUTPUT)
+                if time.monotonic() - started > TEMPLATE_MAX_SECONDS:
+                    raise TimeoutError(_('it takes longer than %d seconds') % TEMPLATE_MAX_SECONDS)
+
         def validate_template_string(type_, key, tmpl):
+            where = {'sub_key': key, 'type': type_}
             try:
-                sandbox.ImmutableSandboxedEnvironment(undefined=StrictUndefined).from_string(tmpl).render(valid_namespace)
+                render(CheckedSandbox(undefined=StrictUndefined), tmpl, valid_namespace)
             except UndefinedError as e:
                 raise django_exceptions.ValidationError(
                     _('{sub_key} uses an undefined field ({error_msg})').format(sub_key=key, error_msg=e),
@@ -779,6 +819,33 @@ class CredentialTypeInjectorField(JSONSchemaField):
                     code='invalid',
                     params={'value': value},
                 )
+            except (DispatcherCancel, DispatcherExit):
+                raise
+            except Exception as e:
+                raise django_exceptions.ValidationError(
+                    _('The template for {sub_key} inside of {type} cannot be rendered ({error_name}: {error_msg})').format(
+                        error_name=type(e).__name__, error_msg=e, **where
+                    ),
+                    code='invalid',
+                    params=None,
+                )
+            # Like a job: no strict undefined, and the optional fields that are empty are not there
+            for missing in empty_cases:
+                namespace = {name: val for name, val in valid_namespace.items() if name not in missing}
+                namespace.update({name: False for name in missing if name in switches})
+                try:
+                    render(CheckedSandbox(), tmpl, namespace)
+                except (DispatcherCancel, DispatcherExit):
+                    raise
+                except Exception as e:
+                    raise django_exceptions.ValidationError(
+                        _(
+                            "The template for {sub_key} inside of {type} fails when the optional field {fields} is empty ({error_name}: {error_msg}). "
+                            "Test the field first, for example with {{% if {first} %}}...{{% endif %}}."
+                        ).format(fields=', '.join("'%s'" % name for name in missing), first=missing[0], error_name=type(e).__name__, error_msg=e, **where),
+                        code='invalid',
+                        params=None,
+                    )
 
         def validate_extra_vars(key, node):
             if isinstance(node, dict):
