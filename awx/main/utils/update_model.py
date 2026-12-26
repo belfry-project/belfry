@@ -1,4 +1,4 @@
-from django.db import connection, transaction, DatabaseError, InterfaceError
+from django.db import connection, transaction, DatabaseError, InterfaceError, OperationalError
 from django.core.exceptions import ObjectDoesNotExist
 
 import logging
@@ -19,12 +19,26 @@ def drop_broken_connection():
         connection.close_if_unusable_or_obsolete()
 
 
+def without_nul(value):
+    """PostgreSQL cannot store a NUL character in text or JSON; it is removed so the update does not fail on it."""
+    if isinstance(value, str):
+        return value.replace('\x00', '')
+    if isinstance(value, dict):
+        return {without_nul(k): without_nul(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return type(value)(without_nul(v) for v in value)
+    return value
+
+
 def update_model(model, pk, _attempt=0, _max_attempts=5, select_for_update=False, **updates):
     """Reload the model instance from the database and update the
     given fields.
 
-    On a database error the update is retried every 5 seconds, up to _max_attempts times.
+    On a temporary database error (lost connection, deadlock, database restarting) the update is retried every
+    5 seconds, up to _max_attempts times. Another error, such as data the database refuses, is raised at once:
+    waiting would not change it.
     """
+    updates = {field: without_nul(value) for field, value in updates.items()}
     while True:
         try:
             with transaction.atomic():
@@ -47,7 +61,7 @@ def update_model(model, pk, _attempt=0, _max_attempts=5, select_for_update=False
                 return instance
         except ObjectDoesNotExist:
             return None
-        except (DatabaseError, InterfaceError) as e:
+        except (OperationalError, InterfaceError) as e:
             # Log out the error to the debug logger.
             logger.debug('Database error updating %s, retrying in 5 seconds (retry #%d): %s', model._meta.object_name, _attempt + 1, e)
 
