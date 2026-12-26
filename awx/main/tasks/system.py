@@ -1215,6 +1215,8 @@ def _fail_jobs_that_never_started(this_inst, active_task_ids, ref_time):
                 from_status='running',
                 started__isnull=True,
             )
+        except (DispatcherCancel, DispatcherExit):
+            raise  # the dispatcher stops this task: not a failure of the job
         except Exception:
             logger.exception(f'Failed handling job {job.id} that never started')
 
