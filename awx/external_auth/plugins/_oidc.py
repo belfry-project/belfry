@@ -264,6 +264,17 @@ class OIDCLoginPlugin(ExternalLoginMixin, OpenIdConnectAuth, AbstractAuthenticat
                 continue
         return None
 
+    def _groups_as_list(self, claims):
+        """A groups claim that is one string is a list with one group (some providers send a single group that way)."""
+        claim = self.groups_claim
+        if isinstance(claims, dict) and isinstance(claims.get(claim), str):
+            # an empty or blank string is no group (not a group with an empty name)
+            claims[claim] = [claims[claim]] if claims[claim].strip() else []
+        return claims
+
+    def validate_and_return_id_token(self, id_token, access_token):
+        return self._groups_as_list(super().validate_and_return_id_token(id_token, access_token))
+
     def user_data(self, access_token, *args, **kwargs):
         if not self.USERINFO:
             return {}
@@ -274,7 +285,7 @@ class OIDCLoginPlugin(ExternalLoginMixin, OpenIdConnectAuth, AbstractAuthenticat
         info = self.get_json(userinfo_url, headers={'Authorization': f'Bearer {access_token}'})
         if not isinstance(info, dict):
             return {}
-        return self.validate_userinfo_sub(info) or {}
+        return self._groups_as_list(self.validate_userinfo_sub(info) or {})
 
     # --- identity ------------------------------------------------------------------------------------------------
 
