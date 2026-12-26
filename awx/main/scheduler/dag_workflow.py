@@ -71,17 +71,22 @@ class WorkflowDAG(SimpleDAG):
         obj = node['node_object']
         parent_nodes = [p['node_object'] for p in self.get_parents(obj)]
         for p in parent_nodes:
-            # node has a status
-            if p.job and p.job.status in ["successful", "failed"]:
-                if p.job and p.job.status == "successful":
-                    status = "success_nodes"
-                elif p.job and p.job.status == "failed":
-                    status = "failure_nodes"
-                # check that the nodes status matches either a pathway of the same status or is an always path.
-                if p not in [node['node_object'] for node in self.get_parents(obj, status)] and p not in [
-                    node['node_object'] for node in self.get_parents(obj, "always_nodes")
-                ]:
-                    return False
+            if p.do_not_run is True:
+                continue
+            # A parent that ended as failed, error or canceled, or that has no template any more, counts as a failure.
+            if p.job and p.job.status == "successful":
+                status = "success_nodes"
+            elif p.job and p.job.status in ["failed", "error", "canceled"]:
+                status = "failure_nodes"
+            elif not p.job and p.unified_job_template is None:
+                status = "failure_nodes"
+            else:
+                continue
+            # check that the nodes status matches either a pathway of the same status or is an always path.
+            if p not in [node['node_object'] for node in self.get_parents(obj, status)] and p not in [
+                node['node_object'] for node in self.get_parents(obj, "always_nodes")
+            ]:
+                return False
         return True
 
     def bfs_nodes_to_run(self):

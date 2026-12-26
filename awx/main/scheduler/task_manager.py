@@ -50,7 +50,7 @@ from awx.main.signals import disable_activity_stream
 from awx.main.constants import ACTIVE_STATES
 from awx.main.scheduler.dependency_graph import DependencyGraph
 from awx.main.scheduler.task_manager_models import TaskManagerModels
-from awx.main.tasks.jobs import dispatch_waiting_jobs
+from awx.main.tasks.jobs import dispatch_waiting_jobs, NOT_THE_JOBS_FAULT
 import awx.main.analytics.subsystem_metrics as s_metrics
 from awx.main.utils import decrypt_field
 
@@ -198,9 +198,10 @@ class WorkflowManager(TaskBase):
                     workflow_job.start_args = ''  # blank field to remove encrypted passwords
                     workflow_job.save(update_fields=['status', 'start_args'])
                     status_changed = True
-                else:
+                elif any(n['node_object'].job and n['node_object'].job.status in ('pending', 'waiting') for n in dag.nodes):
                     # Speed-up: schedule the task manager so it can process the
                     # canceled pending jobs without waiting for the next cycle.
+                    # Only when such a job exists: the task manager schedules this manager again for every running workflow.
                     ScheduleTaskManager().schedule()
             else:
                 dnr_nodes = dag.mark_dnr_nodes()
@@ -239,64 +240,113 @@ class WorkflowManager(TaskBase):
                 for spawn_node in spawn_nodes:
                     if spawn_node.unified_job_template is None:
                         continue
-                    kv = spawn_node.get_job_kwargs()
-                    job = spawn_node.unified_job_template.create_unified_job(**kv)
-                    spawn_node.job = job
-                    spawn_node.save()
-                    if spawn_node.ancestor_artifacts and isinstance(spawn_node.unified_job_template, WorkflowJobTemplate):
-                        job.seed_root_ancestor_artifacts(spawn_node.ancestor_artifacts)
-                    logger.debug('Spawned %s in %s for node %s', job.log_format, workflow_job.log_format, spawn_node.pk)
-                    can_start = True
-                    if isinstance(spawn_node.unified_job_template, WorkflowJobTemplate):
-                        workflow_ancestors = job.get_ancestor_workflows()
-                        if spawn_node.unified_job_template in set(workflow_ancestors):
-                            can_start = False
-                            logger.info(
-                                'Refusing to start recursive workflow-in-workflow id={}, wfjt={}, ancestors={}'.format(
-                                    job.id, spawn_node.unified_job_template.pk, [wa.pk for wa in workflow_ancestors]
-                                )
-                            )
-                            display_list = [spawn_node.unified_job_template] + workflow_ancestors
-                            job.job_explanation = gettext_noop(
-                                "Workflow Job spawned from workflow could not start because it would result in recursion (spawn order, most recent first: {})"
-                            ).format(', '.join('<{}>'.format(tmp) for tmp in display_list))
-                        else:
-                            logger.debug(
-                                'Starting workflow-in-workflow id={}, wfjt={}, ancestors={}'.format(
-                                    job.id, spawn_node.unified_job_template.pk, [wa.pk for wa in workflow_ancestors]
-                                )
-                            )
-                    if not job._resources_sufficient_for_launch():
-                        can_start = False
-                        job.job_explanation = gettext_noop(
-                            "Job spawned from workflow could not start because it was missing a related resource such as project or inventory"
-                        )
-                    if can_start:
-                        if workflow_job.start_args:
-                            try:
-                                start_args = json.loads(decrypt_field(workflow_job, 'start_args'))
-                            except (ValueError, InvalidToken):
-                                start_args = {}
-                        else:
-                            start_args = {}
-                        can_start = job.signal_start(**start_args)
-                        if not can_start:
-                            job.job_explanation = gettext_noop(
-                                "Job spawned from workflow could not start because it was not in the right state or required manual credentials"
-                            )
-                    if not can_start:
-                        job.status = 'failed'
-                        job.save(update_fields=['status', 'job_explanation'])
-                        job.websocket_emit_status('failed')
-                        # NOTE: sending notification templates here is slightly worse performance
-                        # this is not yet optimized in the same way as for the TaskManager
-                        job.send_notification_templates('failed')
-                        ScheduleWorkflowManager().schedule()
-
-                    # TODO: should we emit a status on the socket here similar to tasks.py awx_periodic_scheduler() ?
-                    # emit_websocket_notification('/socket.io/jobs', '', dict(id=))
+                    try:
+                        with transaction.atomic():  # savepoint: undo everything of this node when something fails
+                            self._spawn_node_job(workflow_job, spawn_node)
+                    except NOT_THE_JOBS_FAULT:
+                        raise  # not the fault of this node: the next cycle tries again
+                    except Exception as exc:
+                        logger.exception(f'Could not create the job for node {spawn_node.pk} of {workflow_job.log_format}')
+                        self._fail_node_without_job(workflow_job, spawn_node, exc)
+                        if workflow_job.status != 'running':
+                            break
 
         return result
+
+    def _spawn_node_job(self, workflow_job, spawn_node):
+        kv = spawn_node.get_job_kwargs()
+        job = spawn_node.unified_job_template.create_unified_job(**kv)
+        spawn_node.job = job
+        spawn_node.save()
+        if spawn_node.ancestor_artifacts and isinstance(spawn_node.unified_job_template, WorkflowJobTemplate):
+            job.seed_root_ancestor_artifacts(spawn_node.ancestor_artifacts)
+        logger.debug('Spawned %s in %s for node %s', job.log_format, workflow_job.log_format, spawn_node.pk)
+        can_start = True
+        if isinstance(spawn_node.unified_job_template, WorkflowJobTemplate):
+            workflow_ancestors = job.get_ancestor_workflows()
+            if spawn_node.unified_job_template in set(workflow_ancestors):
+                can_start = False
+                logger.info(
+                    'Refusing to start recursive workflow-in-workflow id={}, wfjt={}, ancestors={}'.format(
+                        job.id, spawn_node.unified_job_template.pk, [wa.pk for wa in workflow_ancestors]
+                    )
+                )
+                display_list = [spawn_node.unified_job_template] + workflow_ancestors
+                job.job_explanation = gettext_noop(
+                    "Workflow Job spawned from workflow could not start because it would result in recursion (spawn order, most recent first: {})"
+                ).format(', '.join('<{}>'.format(tmp) for tmp in display_list))
+            else:
+                logger.debug(
+                    'Starting workflow-in-workflow id={}, wfjt={}, ancestors={}'.format(
+                        job.id, spawn_node.unified_job_template.pk, [wa.pk for wa in workflow_ancestors]
+                    )
+                )
+        if not job._resources_sufficient_for_launch():
+            can_start = False
+            job.job_explanation = gettext_noop(
+                "Job spawned from workflow could not start because it was missing a related resource such as project or inventory"
+            )
+        if can_start:
+            if workflow_job.start_args:
+                try:
+                    start_args = json.loads(decrypt_field(workflow_job, 'start_args'))
+                except (ValueError, InvalidToken):
+                    start_args = {}
+            else:
+                start_args = {}
+            can_start = job.signal_start(**start_args)
+            if not can_start:
+                job.job_explanation = gettext_noop(
+                    "Job spawned from workflow could not start because it was not in the right state or required manual credentials"
+                )
+        if not can_start:
+            job.status = 'failed'
+            job.save(update_fields=['status', 'job_explanation'])
+            job.websocket_emit_status('failed')
+            # NOTE: sending notification templates here is slightly worse performance
+            # this is not yet optimized in the same way as for the TaskManager
+            job.send_notification_templates('failed')
+            ScheduleWorkflowManager().schedule()
+
+        # TODO: should we emit a status on the socket here similar to tasks.py awx_periodic_scheduler() ?
+        # emit_websocket_notification('/socket.io/jobs', '', dict(id=))
+
+    def _fail_node_without_job(self, workflow_job, spawn_node, exc):
+        """The job of this node could not be made: the node ends as failed, so the workflow follows its normal failure path."""
+        explanation = gettext_noop("The job for this workflow node could not be created ({}). See the service log for details.").format(exc.__class__.__name__)
+        try:
+            with transaction.atomic():
+                spawn_node.job = None
+                job = spawn_node.unified_job_template.create_unified_job()
+                job.status = 'failed'
+                job.job_explanation = explanation
+                job.finished = tz_now()
+                job.save(update_fields=['status', 'job_explanation', 'finished'])
+                spawn_node.job = job
+                spawn_node.save(update_fields=['job'])
+        except NOT_THE_JOBS_FAULT:
+            raise
+        except Exception:
+            logger.exception(f'Could not record the failed node {spawn_node.pk} of {workflow_job.log_format}; failing the workflow')
+            spawn_node.job = None
+            # No job runs on in a workflow that is failed: cancel the jobs already started and decide the nodes without a job.
+            for node in workflow_job.workflow_nodes.all():
+                if node.job_id and node.job.can_cancel:
+                    node.job.cancel()
+            workflow_job.workflow_nodes.filter(job__isnull=True).update(do_not_run=True)
+            workflow_job.status = 'failed'
+            workflow_job.job_explanation = explanation
+            workflow_job.start_args = ''
+            workflow_job.save(update_fields=['status', 'job_explanation', 'start_args'])
+            workflow_job.websocket_emit_status('failed')
+            workflow_job.send_notification_templates('failed')
+            if workflow_job.spawned_by_workflow:
+                ScheduleWorkflowManager().schedule()
+            ScheduleTaskManager().schedule()  # the task manager cancels the pending jobs
+            return
+        job.websocket_emit_status('failed')
+        job.send_notification_templates('failed')
+        ScheduleWorkflowManager().schedule()
 
     @timeit
     def get_tasks(self, filter_args):
