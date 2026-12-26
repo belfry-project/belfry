@@ -18,6 +18,12 @@ __all__ = ['skip_directory', 'could_be_playbook', 'could_be_inventory']
 
 valid_playbook_re = re.compile(r'^\s*?-?\s*?(?:hosts|(ansible\.builtin\.)?include|(ansible\.builtin\.)?import_playbook):\s*?.*?$')
 valid_inventory_re = re.compile(r'^[a-zA-Z0-9_.=\[\]]')
+yaml_key_re = re.compile(r'''^(\s*)["']?([A-Za-z0-9_.\-]+)["']?\s*:(\s|$)''')
+
+# Only read the start of a YAML file, to keep project listings cheap.
+YAML_INVENTORY_READ_BYTES = 8192
+# Top level keys that are typical for an inventory file or a plugin configuration.
+YAML_INVENTORY_TOP_KEYS = frozenset(['plugin', 'all', 'ungrouped'])
 
 
 def skip_directory(relative_directory_path):
@@ -64,11 +70,59 @@ def could_be_playbook(project_path, dir_path, filename):
     return os.path.relpath(playbook_path, smart_str(project_path))
 
 
+def _leaves_project(project_path, path):
+    # True for a link that points outside of the project.
+    if not os.path.islink(path):
+        return False
+    root = os.path.realpath(smart_str(project_path))
+    target = os.path.realpath(path)
+    return target != root and not target.startswith(root.rstrip(os.sep) + os.sep)
+
+
+def _looks_like_yaml_inventory(inventory_path):
+    # Cheap check on the first part of the file, without a YAML parser, so
+    # that invalid YAML can still show up in the list.
+    try:
+        with open(inventory_path, 'r', encoding='utf-8', errors='ignore') as inv_file:
+            text = inv_file.read(YAML_INVENTORY_READ_BYTES)
+    except (OSError, ValueError):
+        return False
+    if '\0' in text:
+        return False
+    current_top = None
+    child_indent = None
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith('#') or line.startswith(('---', '...', '%')):
+            continue
+        if line.startswith('-'):
+            # A top level list, like a playbook.
+            return False
+        match = yaml_key_re.match(line)
+        if not match:
+            continue
+        indent, key = len(match.group(1)), match.group(2)
+        if indent == 0:
+            if key in YAML_INVENTORY_TOP_KEYS:
+                return True
+            current_top = key
+            child_indent = None
+        elif current_top is not None:
+            if child_indent is None:
+                child_indent = indent
+            if indent == child_indent and key in ('hosts', 'children'):
+                return True
+    return False
+
+
 def could_be_inventory(project_path, dir_path, filename):
     # Decisions based exclusively on filename
     inventory_path = os.path.join(dir_path, filename)
+    if _leaves_project(project_path, inventory_path):
+        return None
     inventory_rel_path = os.path.relpath(inventory_path, smart_str(project_path))
     suspected_ext = os.path.splitext(filename)[-1]
+    if suspected_ext in ['.yml', '.yaml'] and not filename.startswith('.') and _looks_like_yaml_inventory(inventory_path):
+        return inventory_rel_path
     if filename in ['inventory', 'hosts']:
         # Users commonly name their inventory files these names
         return inventory_rel_path
