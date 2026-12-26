@@ -1,6 +1,7 @@
 from contextlib import suppress
 import inspect
 import logging
+import re
 import json
 
 from requests import Response
@@ -491,6 +492,13 @@ class TentativePage(str):
         return self.endpoint != other
 
 
+def is_membership_roles(url):
+    """The roles of a user or a team (/users/1/roles/): the API marks them deprecated, but they are the one
+    place that lists the permissions and memberships of users and teams in the old form, so export and
+    import keep using them. Other deprecated endpoints are not followed."""
+    return re.search(r'/(users|teams)/\d+/roles/?(\?.*)?$', str(url)) is not None
+
+
 class PageCache(object):
     def __init__(self, connection=None):
         self.options = {}
@@ -510,7 +518,7 @@ class PageCache(object):
             return self.options.setdefault(url, None)
 
         warning = options.r.headers.get('Warning', '')
-        if '299' in warning and 'deprecated' in warning:
+        if '299' in warning and 'deprecated' in warning and not is_membership_roles(url):
             log.warning("This endpoint is deprecated: %s", url)
             return self.options.setdefault(url, None)
 
@@ -542,7 +550,7 @@ class PageCache(object):
             return self.pages_by_url.setdefault(url, None)
 
         warning = page.r.headers.get('Warning', '')
-        if '299' in warning and 'deprecated' in warning:
+        if '299' in warning and 'deprecated' in warning and not is_membership_roles(url):
             log.warning("This endpoint is deprecated: %s", url)
             return self.pages_by_url.setdefault(url, None)
 

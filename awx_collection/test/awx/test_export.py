@@ -7,7 +7,7 @@ import pytest
 from awx.main.models.execution_environments import ExecutionEnvironment
 from awx.main.models.jobs import JobTemplate
 
-from awx.main.tests.functional.conftest import user, system_auditor  # noqa: F401  # pylint: disable=unused-import
+from awx.main.tests.functional.conftest import user, system_auditor, rando  # noqa: F401  # pylint: disable=unused-import
 
 
 ASSETS = set([
@@ -147,3 +147,41 @@ def test_export_system_auditor(run_module, organization, system_auditor):  # noq
     assert 'assets' in result
 
     find_by(result['assets'], 'organizations', 'name', 'Default')
+
+
+@pytest.mark.django_db
+def test_export_roles_of_users_and_teams(run_module, admin_user, organization, inventory, team, rando):  # noqa: F811
+    """The permissions and memberships of users and teams are exported in the old form, even though the endpoint is deprecated."""
+    team.member_role.members.add(rando)
+    inventory.use_role.parents.add(team.member_role)
+    organization.auditor_role.members.add(rando)
+
+    result = run_module('export', dict(all=True), admin_user)
+    assert not result.get('failed', False), result.get('msg', result)
+
+    exported_user = find_by(result['assets'], 'users', 'username', rando.username)
+    roles = {(r['name'], r['content_object']['type'], r['content_object']['name']) for r in exported_user['related']['roles']}
+    assert roles == {('Member', 'team', team.name), ('Auditor', 'organization', organization.name)}
+
+    exported_team = find_by(result['assets'], 'teams', 'name', team.name)
+    roles = {(r['name'], r['content_object']['type'], r['content_object']['name']) for r in exported_team['related']['roles']}
+    assert ('Use', 'inventory', inventory.name) in roles
+
+
+@pytest.mark.django_db
+def test_export_warns_about_assignments_of_custom_role_definitions(run_module, mocker, admin_user, organization, rando):  # noqa: F811
+    from ansible.module_utils.basic import AnsibleModule
+
+    from ansible_base.rbac.models import RoleDefinition
+    from ansible_base.rbac import permission_registry
+
+    custom = RoleDefinition.objects.create_from_permissions(
+        permissions=['view_organization'], name='custom-view-org', content_type=permission_registry.content_type_model.objects.get_for_model(organization)
+    )
+    custom.give_permission(rando, organization)
+    warn = mocker.spy(AnsibleModule, 'warn')
+
+    result = run_module('export', dict(all=True), admin_user)
+    assert not result.get('failed', False), result.get('msg', result)
+    warnings = [call.args[0] for call in warn.call_args_list if call.args[0].startswith('Not exported')]
+    assert len(warnings) == 1 and '1 role assignment(s) of custom role definitions' in warnings[0] and 'custom-view-org' in warnings[0]

@@ -4,6 +4,7 @@ import logging
 import secrets
 
 from awxkit.api.resources import resources
+from awxkit.config import config
 import awxkit.exceptions as exc
 from . import base
 from . import page
@@ -248,7 +249,55 @@ class ApiV2(base.Base):
                     endpoint = self._filtered_list(endpoint, value)
                 data[resource] = self._export_list(endpoint)
 
+        self._warn_assignments_without_old_form(data)
+
         return data
+
+    def _warn_assignments_without_old_form(self, data):
+        """Roles of users and teams are exported in the old form (the roles of /users/1/roles/). Role assignments
+        that have no old form (those of custom role definitions) cannot be exported: say how many, never silently."""
+        custom = defaultdict(int)  # (role definition, kind of object) -> number of assignments
+        managed = defaultdict(int)  # (kind of subject, name of subject) -> number of managed assignments on an object
+        for kind, resource in (('user', 'role_user_assignments'), ('team', 'role_team_assignments')):
+            page_number = 1
+            while True:
+                try:
+                    response = self.connection.get(f"{config.api_base_path}v2/{resource}/", {'page': page_number, 'page_size': 200})
+                    result = response.json()
+                except Exception as e:  # an API without role definitions has no such assignments
+                    log.debug("Could not read %s: %s", resource, e)
+                    break
+                for item in result.get('results', []):
+                    summary = item.get('summary_fields', {})
+                    definition = summary.get('role_definition', {})
+                    subject = summary.get(kind, {})
+                    if not definition.get('managed'):
+                        custom[(definition.get('name'), item.get('content_type') or 'the whole system')] += 1
+                    elif item.get('content_type') and (item.get('object_id') or item.get('object_ansible_id')):
+                        managed[(kind, subject.get('username') or subject.get('name'))] += 1
+                if not result.get('next'):
+                    break
+                page_number += 1
+
+        if custom:
+            log.warning(
+                'Not exported: %d role assignment(s) of custom role definitions have no old form (%s). Give them again after the import.',
+                sum(custom.values()),
+                ', '.join('{}: {} on {}'.format(name, count, kind) for (name, kind), count in sorted(custom.items(), key=str)),
+            )
+
+        exported = defaultdict(int)
+        for kind, resource in (('user', 'users'), ('team', 'teams')):
+            for item in data.get(resource) or []:
+                name = item.get('username') or item.get('name')
+                exported[(kind, name)] = len((item.get('related') or {}).get('roles') or [])
+        missing = {key: count - exported[key] for key, count in managed.items() if key in exported and count > exported[key]}
+        if missing:
+            log.warning(
+                'Not exported: %d role assignment(s) of %s have no old form.',
+                sum(missing.values()),
+                ', '.join('{} {}'.format(kind, name) for (kind, name) in sorted(missing, key=str)),
+            )
 
     # Import methods
 
