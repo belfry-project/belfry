@@ -322,3 +322,64 @@ def test_other_errors_keep_their_text(post, admin, vault_credential, backend):
     backend.side_effect = RuntimeError('boom')
     r = post(endpoint(vault_credential), {'metadata': {'secret_path': 'p'}}, admin, expect=400)
     assert r.data['detail'] == 'boom'
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    'error, names',
+    [
+        ("azure_keyvault_backend() missing 1 required keyword-only argument: 'secret_key'", ['secret_key']),
+        ("backend() missing 2 required keyword-only arguments: 'secret_path' and 'secret_key'", ['secret_path', 'secret_key']),
+        ("backend() missing 3 required keyword-only arguments: 'secret_path', 'secret_key', and 'url'", ['secret_path', 'secret_key']),
+    ],
+)
+def test_missing_arguments_of_the_plugin_are_named(post, admin, vault_credential, backend, error, names):
+    backend.side_effect = TypeError(error)
+    r = post(endpoint(vault_credential), {'metadata': {'secret_path': ''}}, admin, expect=400)
+    for name in names:
+        assert "'%s'" % name in r.data['detail']
+    assert 'required for this test' in r.data['detail']
+
+
+@pytest.mark.django_db
+def test_a_type_error_that_is_not_about_a_missing_input_keeps_its_text(post, admin, vault_credential, backend):
+    backend.side_effect = TypeError("unsupported operand type(s) for +: 'int' and 'str'")
+    r = post(endpoint(vault_credential), {'metadata': {'secret_path': 'p'}}, admin, expect=400)
+    assert r.data['detail'].startswith('unsupported operand')
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize('kind', ['json', 'requests-json', 'wrapped'])
+def test_an_answer_that_is_no_json_gets_a_readable_reason(post, admin, vault_credential, backend, kind):
+    import json
+    import requests
+
+    if kind == 'json':
+        backend.side_effect = json.JSONDecodeError('Expecting value', '<html>', 0)
+    elif kind == 'requests-json':
+        backend.side_effect = requests.exceptions.JSONDecodeError('Expecting value', '<html>', 0)
+    else:
+        try:
+            json.loads('<html>')
+        except ValueError as exc:
+            error = RuntimeError('Error retrieving secret')
+            error.__cause__ = exc
+        backend.side_effect = error
+    r = post(endpoint(vault_credential), {'metadata': {'secret_path': 'p'}}, admin, expect=400)
+    assert 'not JSON' in r.data['detail'] and 'proxy' in r.data['detail']
+    assert 'Expecting value' not in r.data['detail']
+
+
+@pytest.mark.django_db
+def test_a_missing_kubernetes_token_file_is_explained(post, admin, vault_credential, backend):
+    path = '/var/run/secrets/kubernetes.io/serviceaccount/token'
+    backend.side_effect = FileNotFoundError(2, 'No such file or directory', path)
+    r = post(endpoint(vault_credential), {'metadata': {'secret_path': 'p'}}, admin, expect=400)
+    assert path in r.data['detail'] and 'Kubernetes' in r.data['detail'] and 'pod' in r.data['detail']
+
+
+@pytest.mark.django_db
+def test_another_missing_file_names_the_file(post, admin, vault_credential, backend):
+    backend.side_effect = FileNotFoundError(2, 'No such file or directory', '/etc/some/cert.pem')
+    r = post(endpoint(vault_credential), {'metadata': {'secret_path': 'p'}}, admin, expect=400)
+    assert "'/etc/some/cert.pem'" in r.data['detail'] and 'does not exist' in r.data['detail']

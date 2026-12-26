@@ -34,7 +34,7 @@ from django.views.decorators.csrf import csrf_exempt
 from django.template.loader import render_to_string
 from django.http import HttpResponseRedirect, StreamingHttpResponse
 from django.contrib.contenttypes.models import ContentType
-from django.utils.translation import gettext_lazy as _
+from django.utils.translation import gettext_lazy as _, ngettext
 
 # Django REST Framework
 from rest_framework.exceptions import APIException, PermissionDenied, ParseError, NotFound, ValidationError
@@ -104,6 +104,7 @@ from awx.main.utils import (
     ScheduleWorkflowManager,
     ignore_inventory_computed_fields,
 )
+from awx.main.models.credential import _exception_chain
 from awx.main.utils.encryption import UnreadableSecret, encrypt_value, is_reserved_secret, reserved_secret_message
 from awx.main.utils.proxy import get_client_hosts
 from awx.main.utils.external_credentials import RESERVED_METADATA_KEYS, guarded_lookup, lookup_deadline, lookup_time_limit, prepare_test_inputs
@@ -1826,7 +1827,12 @@ class OIDCCredentialTestMixin:
             self._add_error_to_response(response_body, message)
             return Response(response_body, status=status.HTTP_400_BAD_REQUEST)
         except Exception as exc:
-            message = self._missing_field_message(exc, backend_kwargs, inputs) or self._extract_generic_error_message(exc)
+            message = (
+                self._missing_field_message(exc, backend_kwargs, inputs)
+                or self._missing_arguments_message(exc, inputs)
+                or self._readable_reason(exc)
+                or self._extract_generic_error_message(exc)
+            )
             self._add_error_to_response(response_body, message)
             return Response(response_body, status=status.HTTP_400_BAD_REQUEST)
 
@@ -1842,6 +1848,43 @@ class OIDCCredentialTestMixin:
             return _("The field '%(name)s' is required for this test, but it has no value.") % {'name': name}
         logger.info('Credential test failed with a KeyError (%r)', name)
         return _('The test could not be completed: the plugin or the external server answered with unexpected data.')
+
+    @staticmethod
+    def _missing_arguments_message(exc, inputs):
+        """A plugin that needs an input that has no value fails with a TypeError such as "backend() missing 2 required keyword-only arguments:
+        'a' and 'b'". Name the fields of the type that are meant."""
+        if not isinstance(exc, TypeError):
+            return None
+        match = re.search(r'missing \d+ required (?:keyword-only |positional )?arguments?: (.*)$', str(exc))
+        if not match:
+            return None
+        field_ids = {field.get('id') for key in ('fields', 'metadata') for field in (inputs or {}).get(key, [])}
+        names = [name for name in re.findall(r"'([^']+)'", match.group(1)) if name in field_ids]
+        if not names:
+            return None
+        return ngettext(
+            "The field '%(names)s' is required for this test, but it has no value.",
+            "The fields '%(names)s' are required for this test, but they have no value.",
+            len(names),
+        ) % {'names': "', '".join(names)}
+
+    @staticmethod
+    def _readable_reason(exc):
+        """Errors of a plugin that say nothing to a user: a body that is not JSON, a file that does not exist."""
+        for link in _exception_chain(exc):
+            if isinstance(link, ValueError) and type(link).__name__ == 'JSONDecodeError':  # json and requests
+                return _(
+                    'The server answered with something that is not JSON. Is the address right, or is a proxy or a login page in between? '
+                    'The test could not be completed.'
+                )
+            if isinstance(link, FileNotFoundError) and link.filename:
+                if str(link.filename).startswith('/var/run/secrets/kubernetes.io/'):
+                    return _(
+                        "The file '%(file)s' does not exist. The Kubernetes login of this credential needs the token of a service account, "
+                        "which Belfry only has when it runs in a Kubernetes pod with a service account."
+                    ) % {'file': link.filename}
+                return _("The file '%(file)s' does not exist.") % {'file': link.filename}
+        return None
 
     @staticmethod
     def _extract_http_error_message(exc):
