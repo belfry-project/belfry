@@ -174,9 +174,23 @@ def main():
     logger.addHandler(ch)
     log_contents = ''
 
+    # Things that cannot be exported (role assignments without an old form) are logged as warnings: show them
+    exported_warnings = []
+
+    class NotExportedHandler(logging.Handler):
+        def emit(self, record):
+            if record.levelno == logging.WARNING and record.getMessage().startswith('Not exported'):
+                exported_warnings.append(record.getMessage())
+
+    api_logger = logging.getLogger('awxkit.api.pages.api')
+    api_logger.setLevel(logging.WARNING)
+    api_logger.addHandler(NotExportedHandler())
+
     # Run the export process
     try:
         module.json_output['assets'] = module.get_api_v2_object().export_assets(**export_args)
+        for warning in exported_warnings:
+            module.warn(warning)
         module.exit_json(**module.json_output)
     except Exception as e:
         module.fail_json(msg="Failed to export assets {0}".format(e))

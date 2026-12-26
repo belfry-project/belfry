@@ -239,3 +239,21 @@ def test_survey_password_question_without_a_stored_default_is_made_without_defau
     assert questions['kept']['default'] == '$encrypted$'  # the API keeps the stored default
     assert questions['q1']['default'] == 'x'
     assert 'job_template "My JT"' in caplog.text and 'Secret question' in caplog.text
+
+
+@pytest.mark.parametrize(
+    'url,expected',
+    [
+        ('/api/v2/users/3/roles/', True),
+        ('/api/v2/teams/12/roles/', True),
+        ('/api/v2/users/3/roles/?page_size=200', True),
+        ('/api/v2/inventories/3/object_roles/', False),
+        ('/api/v2/roles/', False),
+        ('/api/v2/roles/5/users/', False),
+        ('/api/v2/organizations/1/roles/', False),
+    ],
+)
+def test_only_the_roles_of_users_and_teams_are_followed_although_deprecated(url, expected):
+    from awxkit.api.pages.page import is_membership_roles
+
+    assert is_membership_roles(url) is expected
