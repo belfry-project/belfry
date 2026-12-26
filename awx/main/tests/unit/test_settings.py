@@ -25,6 +25,8 @@ def test_default_settings():
     for k in dir(settings):
         if k not in settings.DEFAULTS_SNAPSHOT or k in LOCAL_SETTINGS:
             continue
+        if k.startswith('FEATURE_'):  # a feature flag can be switched while the service runs, and other tests do that
+            continue
         default_val = getattr(settings.default_settings, k, None)
         snapshot_val = settings.DEFAULTS_SNAPSHOT[k]
         assert default_val == snapshot_val, f'Setting for {k} does not match snapshot:\nsnapshot: {snapshot_val}\ndefault: {default_val}'
