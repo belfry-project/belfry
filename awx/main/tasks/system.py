@@ -7,7 +7,7 @@ import logging
 import os
 import shutil
 import time
-from collections import namedtuple
+from collections import deque, namedtuple
 from contextlib import redirect_stdout
 from packaging.version import Version
 from io import StringIO
@@ -461,25 +461,69 @@ def send_notifications(notification_list, job_id=None):
 
 # A notification is sent by a background task. The request that creates it (the test of a notification template) runs on a web
 # node, and the message that starts the task is lost when no task node is listening yet, for example in the first seconds after a
-# restart. The notification then stays pending for ever. This task sends such notifications. It only looks at recent ones.
+# restart. The notification then stays pending for ever. This task sends such notifications.
 # send_notifications makes sure that a notification is not sent twice when the normal message or another sweep is busy with it.
+#
+# A sweep must give every waiting notification a fair chance. A destination that does not answer costs up to the send timeout for
+# every notification, so with many of them in a row the healthy destinations would wait for hours. Therefore:
+#  * the notifications are taken one destination (notification template) at a time, the oldest of each destination first;
+#  * after a destination failed in this sweep, the rest of its notifications are only tried when no other destination has anything left;
+#  * notifications that waited longer than PENDING_NOTIFICATION_MAX_AGE are not skipped: they are sent after the newer ones;
+#  * when the time budget of the sweep is used up, what is left stays pending for the next sweep.
+# Only a notification that waited longer than PENDING_NOTIFICATION_STALE_AGE is not sent (a message of a day ago is noise, and a copy
+# of a database must not send old messages): it is marked as failed, with the reason.
 PENDING_NOTIFICATION_GRACE = timedelta(minutes=2)
 PENDING_NOTIFICATION_MAX_AGE = timedelta(hours=1)
+PENDING_NOTIFICATION_STALE_AGE = timedelta(hours=24)
+PENDING_NOTIFICATION_TIME_BUDGET = 1500  # seconds; the task itself may run 1800
+
+
+def _sweep_order(rows, fresh_after):
+    """rows: (pk, template id, created) of waiting notifications. Returns two lists of queues (fresh ones, older ones):
+    per destination a deque of pks, the oldest first."""
+    tiers = ({}, {})
+    for pk, template_id, created in sorted(rows, key=lambda row: (row[2], row[0])):
+        tiers[0 if created >= fresh_after else 1].setdefault(template_id, deque()).append(pk)
+    return tiers
 
 
 @task(queue=get_task_queuename, timeout=1800, on_duplicate='discard')
 def send_pending_notifications():
     current = now()
-    pending = list(
-        Notification.objects.filter(
-            status='pending',
-            created__gte=current - PENDING_NOTIFICATION_MAX_AGE,
-            created__lt=current - PENDING_NOTIFICATION_GRACE,
-        ).values_list('pk', flat=True)
-    )
-    if pending:
-        logger.warning('Sending %d notification(s) that were never picked up: %s', len(pending), pending)
-        send_notifications(pending)
+    waiting = Notification.objects.filter(status='pending', created__lt=current - PENDING_NOTIFICATION_GRACE)
+    stale = list(waiting.filter(created__lt=current - PENDING_NOTIFICATION_STALE_AGE).values_list('pk', flat=True))
+    if stale:
+        logger.warning('Marking %d notification(s) as failed: they waited longer than %s: %s', len(stale), PENDING_NOTIFICATION_STALE_AGE, stale)
+        Notification.objects.filter(pk__in=stale, status='pending').update(
+            status='failed',
+            error='Not sent: it was waiting for more than %d hours and was never picked up.' % (PENDING_NOTIFICATION_STALE_AGE.total_seconds() // 3600),
+        )
+    rows = list(waiting.filter(created__gte=current - PENDING_NOTIFICATION_STALE_AGE).values_list('pk', 'notification_template_id', 'created'))
+    if not rows:
+        return
+    logger.warning('Sending %d notification(s) that were never picked up', len(rows))
+    deadline = time.monotonic() + PENDING_NOTIFICATION_TIME_BUDGET
+    failed_destinations = set()
+    attempted = 0
+    for queues in _sweep_order(rows, current - PENDING_NOTIFICATION_MAX_AGE):
+        while queues:
+            if time.monotonic() >= deadline:
+                left = sum(len(q) for q in queues.values())
+                logger.warning('The sweep for notifications ran out of time; %d notification(s) stay pending for the next one', left)
+                return
+            # one round: one notification of every destination; destinations that failed in this sweep only when no other is left
+            healthy = [t for t in queues if t not in failed_destinations]
+            for template_id in healthy or list(queues):
+                if time.monotonic() >= deadline:
+                    break
+                pk = queues[template_id].popleft()
+                if not queues[template_id]:
+                    del queues[template_id]
+                send_notifications([pk])
+                attempted += 1
+                if Notification.objects.filter(pk=pk, status='failed').exists():
+                    failed_destinations.add(template_id)
+    logger.info('The sweep for notifications tried %d notification(s)', attempted)
 
 
 def events_processed_hook(unified_job):
