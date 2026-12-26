@@ -183,7 +183,7 @@ def copy_url(inventory):
 def test_copy_is_refused_with_503_and_nothing_is_created_when_no_task_pod_answers(jt_to_copy, post, admin_user):
     control = mock.Mock()
     control.control_with_reply.return_value = []
-    with mock.patch('dispatcherd.factories.get_control_from_settings', return_value=control):
+    with mock.patch('dispatcherd.control.Control', return_value=control), mock.patch('ansible_base.lib.utils.db.get_pg_notify_params', return_value={}):
         response = post(copy_url(jt_to_copy), {'name': 'the copy'}, admin_user, expect=503)
     assert 'Try again in a moment' in str(response.data['detail'])
     assert response['Retry-After'] == '5'
@@ -197,7 +197,7 @@ def test_copy_is_refused_with_503_and_nothing_is_created_when_no_task_pod_answer
 def test_busy_task_pod_that_answers_the_second_time_does_not_lead_to_a_refusal(jt_to_copy, post, admin_user):
     control = mock.Mock()
     control.control_with_reply.side_effect = [[], [{}]]
-    with mock.patch('dispatcherd.factories.get_control_from_settings', return_value=control):
+    with mock.patch('dispatcherd.control.Control', return_value=control), mock.patch('ansible_base.lib.utils.db.get_pg_notify_params', return_value={}):
         post(copy_url(jt_to_copy), {'name': 'the copy'}, admin_user, expect=201)
     assert Inventory.objects.filter(name='the copy').exists()
 
@@ -205,7 +205,10 @@ def test_busy_task_pod_that_answers_the_second_time_does_not_lead_to_a_refusal(j
 @pytest.mark.django_db
 @pytest.mark.real_task_pod_check
 def test_failing_question_counts_as_no_answer(jt_to_copy, post, admin_user):
-    with mock.patch('dispatcherd.factories.get_control_from_settings', side_effect=RuntimeError('broker down')):
+    with (
+        mock.patch('dispatcherd.control.Control', side_effect=RuntimeError('broker down')),
+        mock.patch('ansible_base.lib.utils.db.get_pg_notify_params', return_value={}),
+    ):
         post(copy_url(jt_to_copy), {'name': 'the copy'}, admin_user, expect=503)
     assert not Inventory.objects.filter(name='the copy').exists()
 
@@ -225,3 +228,46 @@ def test_message_that_cannot_be_sent_after_the_commit_is_logged(django_capture_o
         with django_capture_on_commit_callbacks(execute=True):
             trigger_delayed_deep_copy('awx.main.models', 'JobTemplate', 1, 2, 3)
     assert 'the copy stays incomplete' in caplog.text
+
+
+def start_responder(queue):
+    """A task pod stand-in on a connection of its own: listens on the queue and answers the 'alive' control message."""
+    import psycopg
+    from ansible_base.lib.utils.db import get_pg_notify_params
+
+    ready, stop = threading.Event(), threading.Event()
+
+    def listen():
+        with psycopg.connect(**get_pg_notify_params(), autocommit=True) as conn:
+            conn.execute(f'LISTEN "{queue}"')
+            ready.set()
+            while not stop.is_set():
+                for notice in list(conn.notifies(timeout=0.5, stop_after=1)):  # answer after the iteration, not inside it
+                    message = json.loads(notice.payload)
+                    if message.get('control') == 'alive' and message.get('reply_to'):
+                        conn.execute('SELECT pg_notify(%s, %s)', [message['reply_to'], json.dumps({'node_id': queue})])
+
+    thread = threading.Thread(target=listen)
+    thread.start()
+    assert ready.wait(10)
+    return stop, thread
+
+
+@pytest.mark.django_db
+@pytest.mark.skipif(connection.vendor != 'postgresql', reason='NOTIFY and LISTEN of PostgreSQL')
+@pytest.mark.real_task_pod_check
+def test_question_is_answered_while_the_request_transaction_is_open():
+    from django.db import transaction
+
+    from awx.main.dispatch import task_pod_is_listening
+
+    stop, thread = start_responder('node-for-the-question')
+    try:
+        with transaction.atomic():  # a web request is one transaction (ATOMIC_REQUESTS)
+            assert connection.in_atomic_block
+            started = time.time()
+            assert task_pod_is_listening('node-for-the-question', timeout=4, attempts=1) is True
+            assert time.time() - started < 3
+    finally:
+        stop.set()
+        thread.join()

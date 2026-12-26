@@ -15,6 +15,7 @@ from io import StringIO
 
 # dispatcherd
 from dispatcherd.factories import get_control_from_settings
+from dispatcherd.worker.exceptions import DispatcherCancel, DispatcherExit
 from dispatcherd.publish import task
 
 # Runner
@@ -400,12 +401,16 @@ def delete_project_files(project_path):
         try:
             shutil.rmtree(project_path)
             logger.debug('Success removing project files {}'.format(project_path))
+        except (DispatcherCancel, DispatcherExit):
+            raise  # the dispatcher stops this task (time limit, shutdown): not a failure of the folder
         except Exception:
             logger.exception('Could not remove project directory {}'.format(project_path))
     if os.path.exists(lock_file):
         try:
             os.remove(lock_file)
             logger.debug('Success removing {}'.format(lock_file))
+        except (DispatcherCancel, DispatcherExit):
+            raise
         except Exception:
             logger.exception('Could not remove lock file {}'.format(lock_file))
 

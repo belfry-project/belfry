@@ -114,6 +114,7 @@ def test_inventory_copy(inventory, group_factory, post, get, alice, organization
         inv_copy_pk = post(reverse('api:inventory_copy', kwargs={'pk': inventory.pk}), {'name': 'new inv name'}, alice, expect=201).data['id']
         inventory_copy = type(inventory).objects.get(pk=inv_copy_pk)
         args, kwargs = deep_copy_mock.call_args
+        kwargs.pop("queue", None)  # the queue of the task pod that was asked before the copy
         deep_copy_model_obj(*args, **kwargs)
     group_1_1_copy = inventory_copy.groups.get(name='g_1_1')
     group_2_1_copy = inventory_copy.groups.get(name='g_2_1')
@@ -179,6 +180,7 @@ def test_workflow_job_template_copy(workflow_job_template, post, get, admin, org
         ).data['id']
         wfjt_copy = type(workflow_job_template).objects.get(pk=wfjt_copy_id)
         args, kwargs = deep_copy_mock.call_args
+        kwargs.pop("queue", None)  # the queue of the task pod that was asked before the copy
         deep_copy_model_obj(*args, **kwargs)
 
     assert wfjt_copy.organization == organization
@@ -222,6 +224,7 @@ def test_workflow_approval_node_copy(workflow_job_template, post, get, admin, or
         ).data['id']
         wfjt_copy = type(workflow_job_template).objects.get(pk=wfjt_copy_id)
         args, kwargs = deep_copy_mock.call_args
+        kwargs.pop("queue", None)  # the queue of the task pod that was asked before the copy
         deep_copy_model_obj(*args, **kwargs)
     assert wfjt_copy.organization == organization
     assert wfjt_copy.created_by == admin

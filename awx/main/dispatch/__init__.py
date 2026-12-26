@@ -50,13 +50,18 @@ def task_pod_is_listening(queue=None, timeout=5.0, attempts=2):
     Used before work is started that cannot be repeated afterwards. A task pod that is busy but healthy answers within a
     moment (the control message is not queued behind jobs), so the time limit is generous and the question is asked a second time
     before the answer is no. When the question itself fails, the answer is no.
+
+    The question goes over a connection of its own (autocommit, closed at the end of each question), never over the connection
+    of the web request: PostgreSQL delivers a NOTIFY and starts a LISTEN only when the transaction ends, and a web request is one
+    transaction, so the question would never be delivered before the time limit.
     """
-    from dispatcherd.factories import get_control_from_settings
+    from dispatcherd.control import Control
+    from ansible_base.lib.utils.db import get_pg_notify_params
 
     queue = queue or get_task_queuename()
     for attempt in range(attempts):
         try:
-            ctl = get_control_from_settings(default_publish_channel=queue)
+            ctl = Control('pg_notify', {'config': get_pg_notify_params(), 'default_publish_channel': queue}, queue=queue)
             if ctl.control_with_reply('alive', expected_replies=1, timeout=timeout):
                 return True
         except Exception:
