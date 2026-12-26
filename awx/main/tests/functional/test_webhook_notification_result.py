@@ -91,3 +91,20 @@ def test_a_destination_that_accepts_the_message_gets_a_successful_notification(o
     send_notifications([n.pk])
     n.refresh_from_db()
     assert (n.status, n.notifications_sent) == ('successful', 1)
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    'kind, config',
+    [
+        ('slack', dict(token='xoxb-synthetic', channels=[])),
+        ('twilio', dict(account_sid='AC1', account_token='synthetic', from_number='+31000000', to_numbers=[])),
+    ],
+)
+def test_a_notification_that_went_to_nobody_is_not_successful(organization, kind, config):
+    template = NotificationTemplate.objects.create(name=kind, organization=organization, notification_type=kind, notification_configuration=config)
+    n = Notification.objects.create(notification_template=template, status='pending', notification_type=kind, recipients='[]', subject='s', body='b')
+    send_notifications([n.pk])
+    n.refresh_from_db()
+    assert n.status == 'failed' and n.notifications_sent == 0
+    assert 'nobody' in n.error and 'recipient' in n.error

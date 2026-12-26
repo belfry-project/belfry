@@ -506,10 +506,18 @@ def send_notifications(notification_list, job_id=None):
             update_fields = ['status', 'notifications_sent']
             try:
                 sent = notification.notification_template.send(notification.subject, notification.body)
-                notification.status = "successful"
                 notification.notifications_sent = sent
-                if job_id is not None:
-                    job_actual.log_lifecycle("notifications_sent")
+                if sent:
+                    notification.status = "successful"
+                    if job_id is not None:
+                        job_actual.log_lifecycle("notifications_sent")
+                else:
+                    # a list of channels, numbers or addresses that is empty: nothing was delivered, so it is not a success
+                    notification.status = "failed"
+                    notification.error = smart_str(
+                        _('The notification went to nobody: nothing was delivered. Check that the notification template has at least one recipient.')
+                    )
+                    update_fields.append('error')
             except Exception as e:
                 logger.exception("Send Notification Failed {}".format(e))
                 notification.status = "failed"
