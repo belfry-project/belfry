@@ -50,9 +50,10 @@ Examples:
 Semantics
 ---------
 
+- A value in ``__in`` that contains a comma is written as ``\,`` (``__in=web\,db,app``) or between double quotes inside a quoted filter value (``__in="\"web,db\",app"``). Lists without these characters work as before.
 - The text operators (``iexact`` to ``iendswith``) and ``in`` compare the text form of the fact: strings as they are, numbers and booleans as written in JSON (``8``, ``true``). So ``__in=8,16`` matches the number 8 and the string ``"8"``.
 - A numeric key in the path also indexes a JSON array (``version_info__0`` is the first element). ``[]`` cannot be combined with an operator.
-- ``gt``, ``gte``, ``lt`` and ``lte`` compare as numbers. They match facts that are JSON numbers or strings that look like a number (``"9.2"``); other facts (other strings, booleans, objects) never match. The value must be a number.
+- ``gt``, ``gte``, ``lt`` and ``lte`` compare as numbers. They match facts that are JSON numbers or strings that look like a number (``"9.2"``) of at most 250 digits; other facts (other strings, booleans, objects) never match. The comparison is exact, also for numbers of more than 15 digits. The value must be a number of at most 250 digits; otherwise the filter is refused with a message.
 - ``vgt``, ``vgte``, ``vlt`` and ``vlte`` compare versions made of dot-separated non-negative integers (``9``, ``9.2``, ``5.14.0``) component by component as integers, so ``9.10`` is greater than ``9.9`` (as a number it is smaller). Trailing zero components are ignored: ``9``, ``9.0`` and ``9.0.0`` are equal. Facts that are not such a version, for example ``5.14.0-362.el9.x86_64`` or ``22.04 LTS``, never match; compare a part of them with ``startswith`` instead. The value must be such a version.
 - Operators are evaluated by PostgreSQL. Equality without an operator can use the index on ``ansible_facts``; the operators read the facts of the hosts that the rest of the filter leaves, so combine them with selective terms (inventory, group, name, equality) on large installations.
 - A key named like an operator (for example a fact called ``in``) at the end of a path is read as the operator.

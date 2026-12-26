@@ -12,12 +12,14 @@ Semantics (see docs/docsite/rst/rest_api/fact_search.rst):
 - ``iexact``, ``icontains``, ``startswith``, ``istartswith``, ``endswith``,
   ``iendswith`` and ``in`` compare the text form of the fact (strings as is,
   numbers and booleans as in JSON, e.g. ``8`` or ``true``). ``in`` takes a
-  comma-separated list.
+  comma-separated list; a value that contains a comma is written as ``\\,``
+  or between double quotes (``"a,b"``, inside a quoted filter value as ``\\"a,b\\"``).
 - ``isnull=true`` matches hosts where the fact is missing or JSON null,
   ``isnull=false`` the opposite. ``exists=true`` matches hosts that have the
   key (even with a null value), ``exists=false`` the opposite.
-- ``gt``, ``gte``, ``lt``, ``lte`` compare numerically. They match facts that
-  are JSON numbers or strings that look like a number; other values never
+- ``gt``, ``gte``, ``lt``, ``lte`` compare numerically, exactly (also for
+  numbers of more than 15 digits). They match facts that are JSON numbers or
+  strings that look like a number of at most 250 digits; other values never
   match.
 - ``vgt``, ``vgte``, ``vlt``, ``vlte`` compare versions made of dot-separated
   non-negative integers (``9``, ``9.2``, ``5.14.0``), component by component
@@ -29,7 +31,7 @@ Semantics (see docs/docsite/rst/rest_api/fact_search.rst):
 import re
 
 from django.contrib.postgres.fields import ArrayField
-from django.db.models import BigIntegerField, F, FloatField, Func, Q, TextField, Value
+from django.db.models import BigIntegerField, DecimalField, F, Func, Q, TextField, Value
 from django.db.models.expressions import Case, When
 from django.db.models.fields.json import HasKey, KeyTextTransform, KeyTransform
 from django.db.models.functions import Cast
@@ -64,7 +66,7 @@ VERSION_OPERATORS = {'v' + k: v for k, v in NUMERIC_OPERATORS.items()}
 OPERATORS = frozenset(TEXT_OPERATORS) | frozenset(NUMERIC_OPERATORS) | frozenset(VERSION_OPERATORS) | {'in', 'isnull', 'exists'}
 
 # Patterns used in SQL (constants, passed as parameters).
-NUMBER_RE = r'^[-+]?[0-9]{1,15}(\.[0-9]{1,15})?([eE][-+]?[0-9]{1,2})?$'
+NUMBER_RE = r'^[-+]?[0-9]{1,250}(\.[0-9]{1,250})?([eE][-+]?[0-9]{1,2})?$'
 VERSION_RE = r'^[0-9]{1,18}(\.[0-9]{1,18})*$'
 TRAILING_ZEROS_RE = r'(\.0+)+$'
 
@@ -118,15 +120,45 @@ def _version_tuple(operator, value):
     return parts
 
 
+IN_QUOTED_RE = re.compile(r'\s*"((?:[^"\\]|\\.)*)"\s*(,|$)')
+IN_PLAIN_RE = re.compile(r'((?:\\,|[^,])*)(,|$)')
+
+
+def split_in_values(value):
+    """
+    Split the value of ``__in`` at commas. A comma that is written as ``\\,`` or that is inside an element between
+    double quotes belongs to the value. An element between double quotes loses the quotes (as before). Anything
+    else is taken as written (leading and trailing spaces are removed), so searches that worked before give the
+    same result.
+    """
+    # inside a filter value between double quotes a double quote is written as \\"
+    value = value.replace('\\"', '"')
+    values = []
+    position = 0
+    while True:
+        match = IN_QUOTED_RE.match(value, position)
+        if match:
+            values.append(match.group(1))
+        else:
+            match = IN_PLAIN_RE.match(value, position)
+            values.append(match.group(1).replace('\\,', ',').strip())
+        position = match.end()
+        if match.group(2) != ',':
+            return values
+
+
+def _as_numeric(expression):
+    return Func(expression, template='CAST(%(expressions)s AS numeric)', output_field=DecimalField())
+
+
 def fact_q(path, operator, value):
     """Build a Q object for an operator on a fact path. value is the unquoted string."""
     text = _text(path)
     if operator in TEXT_OPERATORS:
         return Q(TEXT_OPERATORS[operator](text, value))
     if operator == 'in':
-        values = [v.strip() for v in value.split(',')]
-        values = [v[1:-1] if len(v) > 1 and v.startswith('"') and v.endswith('"') else v for v in values]
-        if not value or not all(values):
+        values = split_in_values(value)
+        if not value or not values or not all(values):
             raise FactSearchError('host_filter: __in expects a comma-separated list of values')
         return Q(In(text, values))
     if operator == 'isnull':
@@ -141,12 +173,11 @@ def fact_q(path, operator, value):
             return ~has_key | Q(IsNull(_json(path[:-1]), True))
         return ~has_key
     if operator in NUMERIC_OPERATORS:
-        try:
-            number = float(value)
-        except (TypeError, ValueError):
-            raise FactSearchError('host_filter: __%s expects a number, got %r' % (operator, value))
-        numeric = Case(When(Regex(text, NUMBER_RE), then=Cast(text, FloatField())), default=None, output_field=FloatField())
-        return Q(NUMERIC_OPERATORS[operator](numeric, Value(number, output_field=FloatField())))
+        if not re.match(NUMBER_RE, str(value).strip()):
+            raise FactSearchError('host_filter: __%s expects a number of at most 250 digits, got %r' % (operator, value))
+        # numeric is exact for any length of number (a float is not, after 15 digits)
+        numeric = Case(When(Regex(text, NUMBER_RE), then=_as_numeric(text)), default=None, output_field=DecimalField())
+        return Q(NUMERIC_OPERATORS[operator](numeric, _as_numeric(Value(str(value).strip(), output_field=TextField()))))
     if operator in VERSION_OPERATORS:
         array_type = ArrayField(BigIntegerField())
         parts = _version_tuple(operator, value)
