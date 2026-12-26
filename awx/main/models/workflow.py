@@ -916,19 +916,32 @@ class WorkflowApproval(UnifiedJob, JobNotificationMixin):
                     update_fields.append('expires')
         super(WorkflowApproval, self).save(*args, **kwargs)
 
+    def _decide(self, new_status):
+        """Set the decision only when the approval is still pending, checked while the row is locked.
+
+        A decision at the same moment as the time limit, or a second decision, must not overwrite the first one.
+        Returns False when somebody else was first.
+        """
+        with transaction.atomic():
+            current = WorkflowApproval.objects.select_for_update().filter(pk=self.pk).values_list('status', flat=True).first()
+            if current != 'pending':
+                return False
+            self.status = new_status
+            self.approved_or_denied_by = get_current_user()
+            self.save()
+        return True
+
     def approve(self, request=None):
-        self.status = 'successful'
-        self.approved_or_denied_by = get_current_user()
-        self.save()
+        if not self._decide('successful'):
+            return None
         self.send_approval_notification('approved')
         self.websocket_emit_status(self.status)
         ScheduleWorkflowManager().schedule()
         return reverse('api:workflow_approval_approve', kwargs={'pk': self.pk}, request=request)
 
     def deny(self, request=None):
-        self.status = 'failed'
-        self.approved_or_denied_by = get_current_user()
-        self.save()
+        if not self._decide('failed'):
+            return None
         self.send_approval_notification('denied')
         self.websocket_emit_status(self.status)
         ScheduleWorkflowManager().schedule()
