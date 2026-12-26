@@ -1909,7 +1909,7 @@ def test_sync_and_copy_lock_behavior(
 def test_sync_and_copy_get_sync_needs_called_under_shared_lock(get_sync_needs, sync_without_lock, acquire_lock, release_lock, mock_me):
     """get_sync_needs is called after acquiring LOCK_SH, not before any lock."""
     call_order = []
-    acquire_lock.side_effect = lambda *a, **kw: call_order.append('acquire')
+    acquire_lock.side_effect = lambda *a, **kw: call_order.append('acquire') or True
     get_sync_needs.side_effect = lambda *a, **kw: call_order.append('get_sync_needs') or []
 
     project = mock.Mock()
