@@ -1,0 +1,6 @@
+---
+# plugin config
+---
+plugin: amazon.aws.aws_ec2
+regions:
+  - eu-west-1

@@ -1,0 +1,4 @@
+---
+app_port: 80
+hosts_allowed:
+  - a

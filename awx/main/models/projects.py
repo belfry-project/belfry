@@ -42,6 +42,9 @@ from awx.main.models.rbac import (
 
 logger = logging.getLogger('awx.main.models.projects')
 
+# Most files that are listed as possible inventory files of a project.
+MAX_INVENTORY_LISTING = 200
+
 __all__ = ['Project', 'ProjectUpdate']
 
 
@@ -224,7 +227,7 @@ class ProjectOptions(models.Model):
         project_path = self.get_project_path()
         if project_path:
             # Cap the number of results, because it could include lots
-            max_inventory_listing = 50
+            max_inventory_listing = MAX_INVENTORY_LISTING
             for dirpath, dirnames, filenames in os.walk(smart_str(project_path)):
                 if skip_directory(dirpath):
                     continue
@@ -232,9 +235,9 @@ class ProjectOptions(models.Model):
                     inv_path = could_be_inventory(project_path, dirpath, filename)
                     if inv_path is not None:
                         results.append(smart_str(inv_path))
-                        if len(results) > max_inventory_listing:
+                        if len(results) >= max_inventory_listing:
                             break
-                if len(results) > max_inventory_listing:
+                if len(results) >= max_inventory_listing:
                     break
         return sorted(results, key=lambda x: smart_str(x).lower())
 
