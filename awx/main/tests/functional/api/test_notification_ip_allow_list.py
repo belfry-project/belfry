@@ -6,7 +6,7 @@ from rest_framework.exceptions import ValidationError
 from awx.main.conf import notification_ip_allow_list_validate
 
 
-# The validator is called directly: the settings API only runs the last validator registered for a category (a separate matter).
+# The validator is called directly; test_settings_validators.py checks it through the settings API.
 @pytest.mark.parametrize(
     'entry',
     ['vm1', 'host_1.example.com', 'elastic.internal', '.internal.example.com', 'Mail-Relay', 'a1.b2.c3', 'localhost', '10.50.0.0/24', '10.0.0.1', 'fd00::/8'],
