@@ -567,6 +567,32 @@ class StdoutMaxBytesExceeded(Exception):
         self.supported = supported
 
 
+_COPY_ESCAPE = re.compile(r'\\(?:([0-7]{1,3})|x([0-9A-Fa-f]{1,2})|(.))', re.DOTALL)
+_COPY_ESCAPED_CHARS = {'b': '\b', 'f': '\f', 'n': '\n', 'r': '\r', 't': '\t', 'v': '\v'}
+
+
+def _decode_copy_escape(match):
+    octal, hexadecimal, char = match.groups()
+    if octal:
+        return chr(int(octal, 8))
+    if hexadecimal:
+        return chr(int(hexadecimal, 16))
+    return _COPY_ESCAPED_CHARS.get(char, char)
+
+
+def _decode_copy_rows(text):
+    """Undo the text format of COPY ... TO STDOUT for whole rows: backslash, tab, line breaks and other escaped characters.
+
+    The line break that ends each row stays. A CRLF inside the output itself is written as a line break, as before.
+    """
+    decoded = []
+    for row in text.split('\n'):
+        if '\\' in row:
+            row = _COPY_ESCAPE.sub(_decode_copy_escape, row)
+        decoded.append(row.replace('\r\n', '\n'))
+    return '\n'.join(decoded)
+
+
 class UnifiedJob(
     PolymorphicModel, PasswordFieldsModel, CommonModelNameNotUnique, UnifiedJobTypeStringMixin, TaskManagerUnifiedJobMixin, ExecutionEnvironmentMixin
 ):
@@ -1204,16 +1230,16 @@ class UnifiedJob(
         )
         # psycopg3's copy yields bytes, one row per read, but callers expect
         # a str-based fd; decode each row as it is written
+        pending = ''
         with connection.cursor() as cursor, cursor.copy(copy_sql) as copy:
             while data := copy.read():
-                fd.write(smart_str(bytes(data)).replace('\\r\\n', '\n'))
-
-    def _fix_double_escapes(self, content):
-        """
-        Collapse double-escaped sequences into single-escaped form.
-        """
-        # Replace \\ followed by one of ' " \ n r t
-        return re.sub(r'\\([\'"\\nrt])', r'\1', content)
+                pending += smart_str(bytes(data))
+                # A line break of the text itself is always escaped, so a real one ends the row
+                complete, newline, pending = pending.rpartition('\n')
+                if newline:
+                    fd.write(_decode_copy_rows(complete + newline))
+        if pending:
+            fd.write(_decode_copy_rows(pending))
 
     def _escape_ascii(self, content):
         # Remove ANSI escape sequences used to embed event data.
@@ -1222,14 +1248,12 @@ class UnifiedJob(
         content = re.sub(r'\x1b[^m]*m', '', content)
         return content
 
-    def _result_stdout_raw(self, redact_sensitive=False, escape_ascii=False, fix_escapes=False):
+    def _result_stdout_raw(self, redact_sensitive=False, escape_ascii=False):
         content = self.result_stdout_raw_handle().read()
         if redact_sensitive:
             content = UriCleaner.remove_sensitive(content)
         if escape_ascii:
             content = self._escape_ascii(content)
-        if fix_escapes:
-            content = self._fix_double_escapes(content)
         return content
 
     @property
@@ -1238,10 +1262,9 @@ class UnifiedJob(
 
     @property
     def result_stdout(self):
-        # Human-facing output should fix escapes
-        return self._result_stdout_raw(escape_ascii=True, fix_escapes=True)
+        return self._result_stdout_raw(escape_ascii=True)
 
-    def _result_stdout_raw_limited(self, start_line=0, end_line=None, redact_sensitive=True, escape_ascii=False, fix_escapes=False):
+    def _result_stdout_raw_limited(self, start_line=0, end_line=None, redact_sensitive=True, escape_ascii=False):
         return_buffer = StringIO()
         if end_line is not None:
             end_line = int(end_line)
@@ -1264,8 +1287,6 @@ class UnifiedJob(
             return_buffer = UriCleaner.remove_sensitive(return_buffer)
         if escape_ascii:
             return_buffer = self._escape_ascii(return_buffer)
-        if fix_escapes:
-            return_buffer = self._fix_double_escapes(return_buffer)
 
         return return_buffer, start_actual, end_actual, absolute_end
 
@@ -1274,8 +1295,7 @@ class UnifiedJob(
         return self._result_stdout_raw_limited(start_line, end_line, redact_sensitive)
 
     def result_stdout_limited(self, start_line=0, end_line=None, redact_sensitive=False):
-        # Human-facing should fix escapes
-        return self._result_stdout_raw_limited(start_line, end_line, redact_sensitive, escape_ascii=True, fix_escapes=True)
+        return self._result_stdout_raw_limited(start_line, end_line, redact_sensitive, escape_ascii=True)
 
     @property
     def workflow_job_id(self):
