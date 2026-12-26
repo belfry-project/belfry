@@ -1056,12 +1056,47 @@ class ControllerAPIModule(ControllerModule):
                 return True
             return bool(new_field == old_field)
 
+    # Fields that hold variables as text (JSON or YAML): the same variables can be written in different ways
+    VARIABLE_FIELDS = ('variables', 'extra_vars', 'source_vars')
+
+    @staticmethod
+    def same_variables(old_field, new_field):
+        """True when two texts of variables (JSON or YAML) hold the same values."""
+
+        def parse(value):
+            if isinstance(value, str):
+                if not value.strip():
+                    return {}
+                try:
+                    value = loads(value)
+                except ValueError:
+                    if not HAS_YAML:
+                        return None
+                    try:
+                        value = yaml.safe_load(value)
+                    except yaml.YAMLError:
+                        return None
+            if value is None:
+                return {}
+            return value if isinstance(value, (dict, list)) else None
+
+        old_parsed, new_parsed = parse(old_field), parse(new_field)
+        if old_parsed is None or new_parsed is None:
+            return False
+        # compared as text: 1, 1.0 and true are equal in Python, but not the same variable
+        try:
+            return dumps(old_parsed, sort_keys=True, default=repr) == dumps(new_parsed, sort_keys=True, default=repr)
+        except TypeError:  # keys of different kinds can not be sorted
+            return False
+
     def objects_could_be_different(self, old, new, field_set=None, warning=False):
         if field_set is None:
             field_set = set(fd for fd in new.keys() if fd not in ('modified', 'related', 'summary_fields'))
         for field in field_set:
             new_field = new.get(field, None)
             old_field = old.get(field, None)
+            if field in self.VARIABLE_FIELDS and old_field != new_field and self.same_variables(old_field, new_field):
+                continue
             if old_field != new_field:
                 if self.update_secrets or (not self.fields_could_be_same(old_field, new_field)):
                     return True  # Something doesn't match, or something might not match

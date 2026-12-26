@@ -214,3 +214,17 @@ def test_multiple_lookup(run_module, admin_user):
     assert 'foo' in result['msg']
     assert 'returned 2 items, expected 1' in result['msg']
     assert 'query' in result
+
+
+def test_same_variables(collection_import):
+    controller_api = collection_import('plugins.module_utils.controller_api')
+    same = controller_api.ControllerAPIModule.same_variables
+    assert same('{"a": 1, "b": [1, 2]}', '---\nb:\n- 1\n- 2\na: 1\n')
+    assert same('', '{}') and same('---\n', None) and same(None, '{}')
+    assert same({'a': 'é'}, '{"a": "\\u00e9"}')
+    assert not same('{"a": 1}', '{"a": 2}')
+    assert not same('{"a": 1}', '{"a": 1, "b": 2}')
+    assert not same('not: [valid', '{"a": 1}')  # text that cannot be read is never the same
+    assert not same('plain text', 'plain text2')
+    assert not same('{"a": 1}', '{"a": true}') and not same('{"a": 0}', '{"a": false}')
+    assert not same('{1: a, b: c}', '{"b": "c"}')
