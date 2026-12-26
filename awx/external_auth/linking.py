@@ -4,7 +4,7 @@ Rules (see the design notes):
  * A login is identified only by (authenticator, uid), where the uid comes from a validated token or assertion.
    Username and email are never used to find an account that is already linked.
  * By default a first login always creates a new user. If the wanted username is taken, a suffix is added.
- * Opt-in per authenticator (LINK_EXISTING_USERS): a first login may take over one existing user by exact username or
+ * Opt-in per authenticator (LINK_EXISTING_USERS): a first login may take over one existing user by username (ignoring the case of the letters A to Z) or
    email, but only if that user has no usable password, is not a superuser or system auditor, has no other link to an
    authenticator, is active, and the match is unique. Email matches also need a verified email.
  * A login never takes over an account that has a local password.
@@ -17,7 +17,6 @@ import re
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.db import IntegrityError, transaction
-from django.db.models import Q
 
 from ansible_base.authentication.models import AuthenticatorUser
 
@@ -69,17 +68,26 @@ def _is_system_auditor(user):
         return True
 
 
+def _ascii_lower(value):
+    """Lower case for the letters A to Z only (str.lower() also changes letters such as the Kelvin sign into ASCII letters)."""
+    return ''.join(chr(ord(c) + 32) if 'A' <= c <= 'Z' else c for c in value)
+
+
 def linkable_user(username, email, email_trusted):
     """Return the one existing user the login may take over, or None. Never raises on ambiguity."""
     User = get_user_model()
-    query = Q()
+    found = {}
     if username:
-        query |= Q(username=username)
+        # The database compares with UPPER(), which makes some other letters equal to ASCII ones (dotless i, long s, Kelvin sign):
+        # it only narrows down, a user name matches when it is equal after lowering A to Z.
+        wanted = _ascii_lower(username)
+        for user in User.objects.filter(username__iexact=username)[:20]:
+            if _ascii_lower(user.username) == wanted:
+                found[user.pk] = user
     if email and email_trusted:
-        query |= Q(email__iexact=email)
-    if not query:
-        return None
-    candidates = list(User.objects.filter(query).distinct()[:3])
+        for user in User.objects.filter(email__iexact=email)[:20]:
+            found[user.pk] = user
+    candidates = list(found.values())
     if len(candidates) != 1:
         if len(candidates) > 1:
             logger.warning('External login not linked: more than one existing user matches')
