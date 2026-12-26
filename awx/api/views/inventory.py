@@ -17,6 +17,8 @@ from rest_framework import status
 from rest_framework import serializers
 
 # AWX
+from awx.api.exceptions import ActiveJobConflict
+from awx.main.constants import ACTIVE_STATES
 from awx.main.models import ActivityStream, Inventory, JobTemplate, Role, User, InstanceGroup, InventoryUpdateEvent, InventoryUpdate
 
 from ansible_base.lib.utils.schema import extend_schema_if_available
@@ -94,6 +96,18 @@ class InventoryDetail(RelatedJobsPreventDeleteMixin, RetrieveUpdateDestroyAPIVie
                 dict(error=_('You cannot turn a regular inventory into a "smart" or "constructed" inventory.')), status=status.HTTP_405_METHOD_NOT_ALLOWED
             )
         return super(InventoryDetail, self).update(request, *args, **kwargs)
+
+    def check_related_active_jobs(self, obj):
+        # a job on a constructed inventory reads the hosts of its input inventories
+        if (
+            not obj._get_own_jobs().filter(status__in=ACTIVE_STATES).exists()
+            and obj._get_jobs_of_constructed_inventories().filter(status__in=ACTIVE_STATES).exists()
+        ):
+            raise ActiveJobConflict(
+                obj.get_active_jobs(),
+                _('This inventory is an input of a constructed inventory that has a job waiting or running. Wait until the job has finished and try again.'),
+            )
+        super().check_related_active_jobs(obj)
 
     def destroy(self, request, *args, **kwargs):
         obj = self.get_object()

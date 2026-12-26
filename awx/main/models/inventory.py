@@ -490,8 +490,18 @@ class Inventory(CommonModelNameNotUnique, RelatedJobsMixin, OpaQueryPathMixin):
     RelatedJobsMixin
     '''
 
-    def _get_related_jobs(self):
+    def _get_own_jobs(self):
         return UnifiedJob.objects.non_polymorphic().filter(Q(job__inventory=self) | Q(inventoryupdate__inventory=self) | Q(adhoccommand__inventory=self))
+
+    def _get_jobs_of_constructed_inventories(self):
+        """Jobs on the constructed inventories that use this inventory as an input"""
+        destinations = Inventory.objects.filter(input_inventories=self)
+        return UnifiedJob.objects.non_polymorphic().filter(
+            Q(job__inventory__in=destinations) | Q(inventoryupdate__inventory__in=destinations) | Q(adhoccommand__inventory__in=destinations)
+        )
+
+    def _get_related_jobs(self):
+        return self._get_own_jobs() | self._get_jobs_of_constructed_inventories()
 
 
 class SmartInventoryMembership(BaseModel):
@@ -653,7 +663,7 @@ class Host(CommonModelNameNotUnique, RelatedJobsMixin):
     '''
 
     def _get_related_jobs(self):
-        return self.inventory._get_related_jobs()
+        return self.inventory._get_own_jobs()
 
 
 class Group(CommonModelNameNotUnique, RelatedJobsMixin):
