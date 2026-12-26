@@ -3,12 +3,13 @@ import hmac
 import logging
 import urllib.parse
 
+from django.db import connection, transaction
 from django.utils.encoding import force_bytes
 from django.utils.translation import gettext_lazy as _
 from django.views.decorators.csrf import csrf_exempt
 
 from rest_framework import status
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import ParseError, PermissionDenied
 from rest_framework.permissions import AllowAny
 from rest_framework.response import Response
 from ansible_base.lib.utils.schema import extend_schema_if_available
@@ -20,6 +21,23 @@ from awx.main.models import Job, JobTemplate, WorkflowJob, WorkflowJobTemplate
 from awx.main.utils.common import get_job_variable_prefixes
 
 logger = logging.getLogger('awx.api.views.webhooks')
+
+
+def lock_delivery(template_id, guid):
+    """Hold a lock until the end of the transaction, so the same delivery that arrives twice at once is handled one after the other."""
+    if connection.vendor != 'postgresql':
+        return
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))", [f'webhook_delivery_{template_id}_{guid}'])
+
+
+def split_signature(header_sig):
+    """'sha1=abcdef' to ('sha1', b'abcdef'); a header in another form is refused."""
+    hash_alg, separator, signature = (header_sig or '').partition('=')
+    if not separator or not hash_alg or not signature:
+        logger.debug("The signature header is not in the form algorithm=digest")
+        raise PermissionDenied
+    return hash_alg, force_bytes(signature)
 
 
 class WebhookKeyView(GenericAPIView):
@@ -86,6 +104,11 @@ class WebhookReceiverBase(APIView):
     def get_event_status_api(self):
         raise NotImplementedError
 
+    def get_payload(self):
+        """The payload as an object; a payload of another form (a list, a string) counts as empty where parts of it are read."""
+        data = self.request.data
+        return data if isinstance(data, dict) or hasattr(data, 'get') else {}
+
     def get_event_ref(self):
         key = self.ref_keys.get(self.get_event_type(), '')
         value = self.request.data
@@ -147,15 +170,26 @@ class WebhookReceiverBase(APIView):
 
         event_type = self.get_event_type()
         event_guid = self.get_event_guid()
+        if not event_guid:
+            raise ParseError(_("The delivery identifier is missing from the request headers."))
         event_ref = self.get_event_ref()
         status_api = self.get_event_status_api()
 
-        kwargs = {'unified_job_template_id': obj.id, 'webhook_service': obj.webhook_service, 'webhook_guid': event_guid}
-        if WorkflowJob.objects.filter(**kwargs).exists() or Job.objects.filter(**kwargs).exists():
-            # Short circuit if this webhook has already been received and acted upon.
-            logger.debug("Webhook previously received, returning without action.")
-            return Response({'message': _("Webhook previously received, aborting.")}, status=status.HTTP_202_ACCEPTED)
+        # The check and the creation of the job are one step for each delivery: the same delivery that arrives twice at once starts one job.
+        with transaction.atomic():
+            lock_delivery(obj.id, event_guid)
+            kwargs = {'unified_job_template_id': obj.id, 'webhook_service': obj.webhook_service, 'webhook_guid': event_guid}
+            if WorkflowJob.objects.filter(**kwargs).exists() or Job.objects.filter(**kwargs).exists():
+                # Short circuit if this webhook has already been received and acted upon.
+                logger.debug("Webhook previously received, returning without action.")
+                return Response({'message': _("Webhook previously received, aborting.")}, status=status.HTTP_202_ACCEPTED)
 
+            new_job = self.create_job(obj, event_type, event_guid, event_ref, status_api)
+            new_job.signal_start()
+
+        return Response({'message': "Job queued."}, status=status.HTTP_202_ACCEPTED)
+
+    def create_job(self, obj, event_type, event_guid, event_ref, status_api):
         kwargs = {
             '_eager_fields': {
                 'launch_type': 'webhook',
@@ -171,12 +205,9 @@ class WebhookReceiverBase(APIView):
             kwargs['extra_vars']['{}_webhook_event_guid'.format(name)] = event_guid
             kwargs['extra_vars']['{}_webhook_event_ref'.format(name)] = event_ref
             kwargs['extra_vars']['{}_webhook_status_api'.format(name)] = status_api
-            kwargs['extra_vars']['{}_webhook_payload'.format(name)] = request.data
+            kwargs['extra_vars']['{}_webhook_payload'.format(name)] = self.request.data
 
-        new_job = obj.create_unified_job(**kwargs)
-        new_job.signal_start()
-
-        return Response({'message': "Job queued."}, status=status.HTTP_202_ACCEPTED)
+        return obj.create_unified_job(**kwargs)
 
 
 class GithubWebhookReceiver(WebhookReceiverBase):
@@ -203,14 +234,19 @@ class GithubWebhookReceiver(WebhookReceiverBase):
     def get_event_status_api(self):
         if self.get_event_type() != 'pull_request':
             return
-        return self.request.data.get('pull_request', {}).get('statuses_url')
+        pull_request = self.get_payload().get('pull_request')
+        return pull_request.get('statuses_url') if isinstance(pull_request, dict) else None
+
+    def is_ignored_request(self):
+        # GitHub sends a ping when the webhook is made or tested: answered, but no job
+        return self.get_event_type() == 'ping'
 
     def get_signature(self):
         header_sig = self.request.META.get('HTTP_X_HUB_SIGNATURE')
         if not header_sig:
             logger.debug("Expected signature missing from header key HTTP_X_HUB_SIGNATURE")
             raise PermissionDenied
-        hash_alg, signature = header_sig.split('=')
+        hash_alg, signature = split_signature(header_sig)
         if hash_alg != 'sha1':
             logger.debug("Unsupported signature type, expected: sha1, received: {}".format(hash_alg))
             raise PermissionDenied
@@ -235,9 +271,11 @@ class GitlabWebhookReceiver(WebhookReceiverBase):
     def get_event_status_api(self):
         if self.get_event_type() not in self.ref_keys.keys():
             return
-        project = self.request.data.get('project', {})
+        project = self.get_payload().get('project')
+        if not isinstance(project, dict):
+            return
         repo_url = project.get('web_url')
-        if not repo_url:
+        if not repo_url or 'id' not in project:
             return
         parsed = urllib.parse.urlparse(repo_url)
 
@@ -281,11 +319,12 @@ class BitbucketDcWebhookReceiver(WebhookReceiverBase):
         if self.get_event_ref() is None:
             return
         any_url = None
-        if 'actor' in self.request.data:
-            any_url = self.request.data['actor'].get('links', {}).get('self')
-        if any_url is None and 'repository' in self.request.data:
-            any_url = self.request.data['repository'].get('links', {}).get('self')
-        if any_url is None:
+        for name in ('actor', 'repository'):
+            part = self.get_payload().get(name)
+            if any_url is None and isinstance(part, dict):
+                links = part.get('links')
+                any_url = links.get('self') if isinstance(links, dict) else None
+        if not any_url or not isinstance(any_url, list) or not isinstance(any_url[0], dict):
             return
         any_url = any_url[0].get('href')
         if any_url is None:
@@ -312,5 +351,4 @@ class BitbucketDcWebhookReceiver(WebhookReceiverBase):
         if not header_sig:
             logger.debug("Expected signature missing from header key HTTP_X_HUB_SIGNATURE")
             raise PermissionDenied
-        hash_alg, signature = header_sig.split('=')
-        return hash_alg, force_bytes(signature)
+        return split_signature(header_sig)
