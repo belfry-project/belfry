@@ -2,6 +2,7 @@ import datetime
 import os
 import json
 import logging
+import time
 
 # Django
 from django.conf import settings
@@ -156,6 +157,7 @@ def finish_fact_cache(host_qs, artifacts_dir, job_id=None, inventory_id=None, jo
         logger.error(f'Missing summary file at {summary_path}')
         return
 
+    cache_written_at = facts_write_time  # None when the caller does not know when the facts were handed to the job
     try:
         with open(summary_path, 'r', encoding='utf-8') as f:
             summary = json.load(f)
@@ -192,7 +194,7 @@ def finish_fact_cache(host_qs, artifacts_dir, job_id=None, inventory_id=None, jo
                 logger.warning(f'Could not stat facts file {filepath}: {e}')
                 continue
             if modified >= facts_write_time and (updated is None or tagged):
-                updated = (filepath, tagged)
+                updated = (filepath, tagged, modified)
 
         if updated:
             hosts_with_updates[hostname] = updated
@@ -207,15 +209,26 @@ def finish_fact_cache(host_qs, artifacts_dir, job_id=None, inventory_id=None, jo
         hosts_to_save = []
         total_rows_updated = 0
         for host in host_qs.filter(name__in=list(hosts_with_updates)).select_related('inventory').iterator():
-            filepath, tagged = hosts_with_updates[host.name]
+            filepath, tagged, modified = hosts_with_updates[host.name]
             try:
                 new_facts = _read_fact_file(filepath, tagged)
             except (ValueError, OSError, KeyError, TypeError):
                 continue
 
-            if new_facts != host.ansible_facts:
+            # The facts were gathered when Ansible wrote the file, which can be long before the job ends. Facts that were
+            # saved by another job after that moment are newer: do not replace them. The time of the facts is the time
+            # they were gathered (never in the future: the file time comes from the job).
+            gathered = datetime.datetime.fromtimestamp(min(modified, time.time()), tz=datetime.timezone.utc)
+            if host.ansible_facts_modified and host.ansible_facts_modified > gathered:
+                logger.warning(
+                    f'Skipping fact update for host {smart_str(host.name)} in job {job_id} inventory {inventory_id}: '
+                    f'the facts of this job were gathered at {gathered.isoformat()}, the facts of the host are newer '
+                    f'({host.ansible_facts_modified.isoformat()}).'
+                )
+                log_data['unmodified_ct'] += 1
+            elif new_facts != host.ansible_facts:
                 host.ansible_facts = new_facts
-                host.ansible_facts_modified = now()
+                host.ansible_facts_modified = gathered
                 hosts_to_save.append(host)
                 logger.info(
                     f'New fact for inventory {smart_str(host.inventory.name)} host {smart_str(host.name)}',
@@ -248,13 +261,19 @@ def finish_fact_cache(host_qs, artifacts_dir, job_id=None, inventory_id=None, jo
     if hosts_to_clear:
         hosts = list(host_qs.filter(name__in=hosts_to_clear).select_related('inventory'))
         clear_hosts = []
+        # The facts that this job started with are from the moment they were handed to the job, not from the creation of the job
+        # (which can be long before: the job may have waited to start).
+        if cache_written_at is not None:
+            snapshot_time = datetime.datetime.fromtimestamp(cache_written_at, tz=datetime.timezone.utc)
+        else:
+            snapshot_time = job_created
         for host in hosts:
-            if job_created and host.ansible_facts_modified and host.ansible_facts_modified > job_created:
+            if snapshot_time and host.ansible_facts_modified and host.ansible_facts_modified > snapshot_time:
                 logger.warning(
                     f'Skipping fact clear for host {smart_str(host.name)} in job {job_id} '
                     f'inventory {inventory_id}: host ansible_facts_modified '
-                    f'({host.ansible_facts_modified.isoformat()}) is after this job\'s '
-                    f'created time ({job_created.isoformat()}). '
+                    f'({host.ansible_facts_modified.isoformat()}) is after the moment this job got the facts '
+                    f'({snapshot_time.isoformat()}). '
                     f'A concurrent job likely updated this host\'s facts while this job was running.'
                 )
                 log_data['unmodified_ct'] += 1
