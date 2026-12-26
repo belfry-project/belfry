@@ -205,3 +205,16 @@ def test_claim_is_one_conditional_update(jt):
                 pass
     claim = [sql for sql in statements if sql.startswith('UPDATE') and 'started" IS NULL' in sql]
     assert len(claim) == 1
+
+
+@pytest.mark.django_db
+def test_dispatcher_stop_is_not_swallowed_by_the_heartbeat_step(jt, cache):
+    from dispatcherd.worker.exceptions import DispatcherCancel
+
+    job = handed_over_job(jt)
+    beat()  # first sighting
+    with mock.patch('awx.main.tasks.jobs._fail_undispatchable_job', side_effect=DispatcherCancel('time limit')):
+        with pytest.raises(DispatcherCancel):
+            beat()
+    job.refresh_from_db()
+    assert job.status == 'running'
