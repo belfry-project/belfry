@@ -40,9 +40,8 @@ def run(stdout=sys.stdout, stderr=sys.stderr, argv=[]):
         cprint(e, 'red', file=stderr)
         sys.exit(1)
     except Unauthorized as e:
-        cli.parser.print_help()
-        msg = '\nValid credentials were not provided.\n$ awx login --help'
-        cprint(msg + '\n', 'red', file=stderr)
+        msg = 'Valid credentials were not provided: the username or password is wrong, or the token has expired or was revoked. See: awx login --help'
+        cprint(msg, 'red', file=stderr)
         if cli.verbose:
             cprint(e.__class__, 'red', file=stderr)
         sys.exit(1)
