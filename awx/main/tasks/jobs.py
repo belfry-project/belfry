@@ -18,7 +18,8 @@ import urllib.parse as urlparse
 
 # Django
 from django.conf import settings
-from django.db import DatabaseError, InterfaceError
+from django.db import DatabaseError, InterfaceError, OperationalError, transaction
+from django.utils.timezone import now
 
 # Shared code for the AWX platform
 from awx_plugins.interfaces._temporary_private_container_api import CONTAINER_ROOT, get_incontainer_path
@@ -35,6 +36,7 @@ from gitdb.exc import BadName as BadGitName
 # Dispatcherd
 from dispatcherd.publish import task
 from dispatcherd.utils import serialize_task
+from dispatcherd.worker.exceptions import DispatcherCancel, DispatcherExit
 
 # AWX
 from awx.main.dispatch import get_task_queuename
@@ -199,14 +201,47 @@ def with_path_cleanup(f):
     return _wrapped
 
 
+# Errors that are not the fault of the job or node being handled: the dispatcher stops the task (time limit, shutdown), or the
+# database is temporarily not available (deadlock, failover, lost connection). They go up, nothing is marked as failed,
+# and the next cycle tries again.
+NOT_THE_JOBS_FAULT = (DispatcherCancel, DispatcherExit, OperationalError, InterfaceError)
+
+
+def _fail_undispatchable_job(uj, explanation):
+    """Fail one waiting job that cannot be handed to the dispatcher, so the other waiting jobs go on."""
+    if not UnifiedJob.objects.filter(pk=uj.pk, status='waiting').update(status='failed', job_explanation=explanation, start_args='', finished=now()):
+        return
+    uj.refresh_from_db()
+    uj.websocket_emit_status('failed')
+    uj.send_notification_templates('failed')
+    if getattr(uj, 'spawned_by_workflow', False):
+        ScheduleWorkflowManager().schedule()
+
+
 @task(on_duplicate='queue_one', bind=True, queue=get_task_queuename)
 def dispatch_waiting_jobs(binder):
     for uj in UnifiedJob.objects.filter(status='waiting', controller_node=settings.CLUSTER_HOST_ID).only('id', 'status', 'polymorphic_ctype', 'celery_task_id'):
-        kwargs = uj.get_start_kwargs()
-        if not kwargs:
-            kwargs = {}
-        binder.control('run', data={'task': serialize_task(uj._get_task_class()), 'args': [uj.id], 'kwargs': kwargs, 'uuid': uj.celery_task_id})
-        UnifiedJob.objects.filter(pk=uj.pk, status='waiting').update(status='running', start_args='')
+        try:
+            with transaction.atomic():  # savepoint: a database error for one job must not poison the others
+                kwargs = uj.get_start_kwargs()
+                if getattr(uj, 'start_args_unreadable', False):
+                    _fail_undispatchable_job(uj, uj.job_explanation)
+                    continue
+                if not kwargs:
+                    kwargs = {}
+                binder.control('run', data={'task': serialize_task(uj._get_task_class()), 'args': [uj.id], 'kwargs': kwargs, 'uuid': uj.celery_task_id})
+                UnifiedJob.objects.filter(pk=uj.pk, status='waiting').update(status='running', start_args='')
+        except NOT_THE_JOBS_FAULT:
+            raise
+        except Exception as exc:
+            logger.exception(f'Could not hand waiting job {uj.id} to the dispatcher')
+            try:
+                with transaction.atomic():
+                    _fail_undispatchable_job(uj, f'The job could not be started: {exc.__class__.__name__}. See the service log for details.')
+            except NOT_THE_JOBS_FAULT:
+                raise
+            except Exception:
+                logger.exception(f'Could not mark waiting job {uj.id} as failed')
 
 
 def _finalize_job_run(model, pk, runner_callback, status, extra_fields=None):

@@ -12,6 +12,8 @@ import re
 import tempfile
 from collections import OrderedDict
 
+from cryptography.fernet import InvalidToken
+
 # Dispatcher
 from dispatcherd.factories import get_control_from_settings
 
@@ -1393,7 +1395,18 @@ class UnifiedJob(
     def get_start_kwargs(self):
         needed = self.get_passwords_needed_to_start()
 
-        decrypted_start_args = decrypt_field(self, 'start_args')
+        try:
+            decrypted_start_args = decrypt_field(self, 'start_args')
+        except InvalidToken:
+            # The saved start arguments cannot be read, for example after a restore with another SECRET_KEY.
+            if not needed:
+                return None  # nothing secret is needed to start this job, so it can start safely
+            self.job_explanation = 'The saved launch passwords of this job cannot be decrypted (check the SECRET_KEY). Missing needed fields: %s.' % ', '.join(
+                needed
+            )
+            self.save(update_fields=['job_explanation'])
+            self.start_args_unreadable = True
+            return dict([(field, '') for field in needed])
 
         if not decrypted_start_args or decrypted_start_args == '{}':
             return None
