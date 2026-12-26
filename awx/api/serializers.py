@@ -5670,6 +5670,16 @@ class NotificationTemplateSerializer(CleanTextMixin, BaseSerializer):
     class Meta:
         model = NotificationTemplate
         fields = ('*', 'organization', 'notification_type', 'notification_configuration', 'messages')
+        extra_kwargs = {
+            'messages': {
+                'help_text': _(
+                    'Optional custom messages for notification template. The messages are Jinja templates. The body of a webhook must '
+                    'be valid JSON: write a value that comes from the job, and can hold quotes or other special characters, with the '
+                    'tojson filter and without quotes around it, for example {"text": {{ job.name | tojson }}}. A body that is not '
+                    'valid JSON makes the notification fail with a message.'
+                )
+            }
+        }
 
     type_map = {"string": (str,), "int": (int,), "bool": (bool,), "list": (list,), "password": (str,), "object": (dict, OrderedDict)}
 
