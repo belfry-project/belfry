@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 import traceback
+import uuid
 from collections import OrderedDict
 
 # Django
@@ -532,7 +533,9 @@ class Command(BaseCommand):
             if group_name in existing_group_names:
                 continue
             mem_group = self.all_group.all_groups[group_name]
-            group_desc = mem_group.variables.pop('_awx_description', 'imported')
+            group_desc = mem_group.variables.pop('_awx_description', None)
+            if group_desc is None:
+                group_desc = 'imported'
             group = self.inventory.groups.update_or_create(name=group_name, defaults={'variables': json.dumps(mem_group.variables), 'description': group_desc})[
                 0
             ]
@@ -575,7 +578,7 @@ class Command(BaseCommand):
             db_host.enabled = enabled
             update_fields.append('enabled')
         # Update host name.
-        if mem_host.name != db_host.name:
+        if mem_host.name != db_host.name and db_host.pk not in getattr(self, '_skip_rename_pks', ()):
             old_name = db_host.name
             db_host.name = mem_host.name
             update_fields.append('name')
@@ -649,6 +652,9 @@ class Command(BaseCommand):
                 if db_host.pk in host_pks_updated:
                     continue
                 mem_host = self.all_group.all_hosts[db_host.name]
+                if mem_host.name in mem_host_pk_map:
+                    # already matched by instance id: that host keeps the match, the host that only has the same name is left alone
+                    continue
                 mem_host_pk_map[mem_host.name] = db_host.pk
                 host_pks_updated.add(db_host.pk)
 
@@ -658,6 +664,47 @@ class Command(BaseCommand):
             pk_mem_host_map[host_pk] = name
 
         return pk_mem_host_map  # keys are DB host pk, keys are matching mem host name
+
+    def _plan_host_renames(self, pk_mem_host_map):
+        """
+        Hosts matched by instance id may get the name of another host: names can be swapped or move along a chain
+        in one import. Host names are unique in an inventory, so a host that gets a name that another host still
+        has would fail. Hosts that hold a name that is wanted by another renamed host get a temporary name first.
+        A rename is skipped (the host keeps its name) while a host that is not part of this import holds the name,
+        for example a host that was made by hand: that host is not changed or removed.
+        """
+        self._skip_rename_pks = set()
+        all_pks = sorted(pk_mem_host_map.keys())
+        current_names = {}
+        for offset in range(0, len(all_pks), self._batch_size):
+            batch = all_pks[offset : (offset + self._batch_size)]
+            current_names.update(self.inventory.hosts.filter(pk__in=batch).values_list('pk', 'name'))
+        wanted = {pk: pk_mem_host_map[pk] for pk, name in current_names.items() if name != pk_mem_host_map[pk]}
+        if not wanted:
+            return
+        holders = {}  # wanted name -> pk of the host that has that name now
+        wanted_names = sorted(set(wanted.values()))
+        for offset in range(0, len(wanted_names), self._batch_size):
+            batch = wanted_names[offset : (offset + self._batch_size)]
+            for pk, name in self.inventory.hosts.filter(name__in=batch).values_list('pk', 'name'):
+                holders[name] = pk
+        # A rename is blocked when the name is held by a host that does not get another name; this can ripple along a chain.
+        active = dict(wanted)
+        changed = True
+        while changed:
+            changed = False
+            for pk, new_name in list(active.items()):
+                holder_pk = holders.get(new_name)
+                if holder_pk is not None and holder_pk != pk and holder_pk not in active:
+                    logger.warning('Host "%s" cannot be renamed to "%s": another host has that name', current_names[pk], new_name)
+                    self._skip_rename_pks.add(pk)
+                    del active[pk]
+                    changed = True
+        for pk, new_name in active.items():
+            holder_pk = holders.get(new_name)
+            if holder_pk is not None and holder_pk != pk:
+                # the holder gets another name in this import: free its name before this host takes it
+                self.inventory.hosts.filter(pk=holder_pk).update(name='tmp-{}'.format(uuid.uuid4().hex))
 
     def _create_update_hosts(self, pk_mem_host_map):
         """
@@ -670,6 +717,8 @@ class Command(BaseCommand):
             queries_before = len(connection.queries)
 
         updated_mem_host_names = set()
+
+        self._plan_host_renames(pk_mem_host_map)
 
         all_host_pks = sorted(pk_mem_host_map.keys())
         for offset in range(0, len(all_host_pks), self._batch_size):
@@ -686,7 +735,9 @@ class Command(BaseCommand):
         for mem_host_name in sorted(mem_host_names_to_create):
             mem_host = self.all_group.all_hosts[mem_host_name]
             import_vars = mem_host.variables
-            host_desc = import_vars.pop('_awx_description', 'imported')
+            host_desc = import_vars.pop('_awx_description', None)
+            if host_desc is None:
+                host_desc = 'imported'
             host_attrs = dict(description=host_desc)
             enabled = self._get_enabled(mem_host.variables)
             if enabled is not None:
@@ -734,11 +785,11 @@ class Command(BaseCommand):
                 for offset2 in range(0, len(all_child_names), self._batch_size):
                     child_names = all_child_names[offset2 : (offset2 + self._batch_size)]
                     db_children_qs = self.inventory.groups.filter(name__in=child_names)
-                    for db_child in db_children_qs.filter(children__id=db_group.id):
+                    for db_child in db_children_qs.filter(parents__id=db_group.id):
                         logger.debug('Group "%s" already child of group "%s"', db_child.name, db_group.name)
-                    for db_child in db_children_qs.exclude(children__id=db_group.id):
+                    for db_child in db_children_qs.exclude(parents__id=db_group.id):
                         self._batch_add_m2m(db_group.children, db_child)
-                    logger.debug('Group "%s" added as child of "%s"', db_child.name, db_group.name)
+                        logger.debug('Group "%s" added as child of "%s"', db_child.name, db_group.name)
                 self._batch_add_m2m(db_group.children, flush=True)
         if settings.SQL_DEBUG:
             logger.warning('Group-group updates took %d queries for %d group-group relationships', len(connection.queries) - queries_before, group_group_count)
