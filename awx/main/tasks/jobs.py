@@ -2,6 +2,7 @@
 from collections import OrderedDict
 import errno
 import functools
+import hashlib
 import fcntl
 import json
 import logging
@@ -1507,6 +1508,17 @@ class RunJob(SourceControlMixin, BaseTask):
             )
 
 
+def _url_without_secrets(url):
+    """Scheme, host, port and path of a URL; no user name, password, query or fragment."""
+    if not url:
+        return ''
+    parts = urlparse.urlsplit(str(url))
+    host = parts.hostname or ''
+    if parts.port:
+        host = f'{host}:{parts.port}'
+    return urlparse.urlunsplit((parts.scheme, host, parts.path, '', ''))
+
+
 @task(queue=get_task_queuename)
 class RunProjectUpdate(BaseTask):
     model = ProjectUpdate
@@ -1634,6 +1646,21 @@ class RunProjectUpdate(BaseTask):
             args.extend(['-t', project_update.job_tags])
         return args
 
+    @staticmethod
+    def galaxy_cache_key(project_update):
+        """Identifies the Galaxy servers (in order) that the requirements are installed from, for the requirements cache.
+
+        The cache is keyed on the requirements files; the same files give other content from other servers, so the servers are part
+        of the key. Only the address is used, never the user name, password, token or query of a URL, and what goes into the
+        cache folder name is a SHA-256 hash of that.
+        """
+        servers = []
+        organization = project_update.project.organization
+        if organization:
+            for cred in organization.galaxy_credentials.all():
+                servers.append([_url_without_secrets(cred.get_input('url', default=None)), _url_without_secrets(cred.get_input('auth_url', default=None))])
+        return hashlib.sha256(json.dumps(servers).encode()).hexdigest()
+
     def build_extra_vars_file(self, project_update, private_data_dir):
         extra_vars = {}
         scm_url, extra_vars_new = self._build_scm_url_extra_vars(project_update)
@@ -1667,6 +1694,7 @@ class RunProjectUpdate(BaseTask):
                 'roles_enabled': galaxy_creds_are_defined and settings.AWX_ROLES_ENABLED,
                 'collections_enabled': galaxy_creds_are_defined and settings.AWX_COLLECTIONS_ENABLED,
                 'galaxy_task_env': settings.GALAXY_TASK_ENV,
+                'galaxy_cache_key': self.galaxy_cache_key(project_update),
             }
         )
         # apply custom refspec from user for PR refs and the like
