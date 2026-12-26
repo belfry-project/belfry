@@ -298,6 +298,7 @@ class BaseTask(object):
     event_model = None
     abstract = True
     callback_class = RunnerCallback
+    lock_fd = None  # file of the project lock, only set while this task holds the lock
 
     def __init__(self):
         self.instance = None
@@ -621,6 +622,8 @@ class BaseTask(object):
         return expect_passwords
 
     def release_lock(self, project):
+        if self.lock_fd is None:
+            return  # no lock is held (for example the job was canceled while it waited for the lock)
         try:
             fcntl.lockf(self.lock_fd, fcntl.LOCK_UN)
         except IOError as e:
@@ -650,7 +653,7 @@ class BaseTask(object):
                 raise RuntimeError('Invalid lock file path')
 
         try:
-            self.lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT)
+            lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT)
         except OSError as e:
             logger.error("I/O error({0}) while trying to open lock file [{1}]: {2}".format(e.errno, lock_path, e.strerror))
             raise
@@ -660,11 +663,11 @@ class BaseTask(object):
         start_time = time.time()
         while True:
             try:
-                fcntl.lockf(self.lock_fd, lock_type | fcntl.LOCK_NB)
+                fcntl.lockf(lock_fd, lock_type | fcntl.LOCK_NB)
                 break
             except IOError as e:
                 if e.errno not in (errno.EAGAIN, errno.EACCES):
-                    os.close(self.lock_fd)
+                    os.close(lock_fd)
                     logger.error("I/O error({0}) while trying to acquire lock on file [{1}]: {2}".format(e.errno, lock_path, e.strerror))
                     raise
                 else:
@@ -675,11 +678,14 @@ class BaseTask(object):
             self.instance.refresh_from_db(fields=['cancel_flag'])
             if self.instance.cancel_flag or signal_callback():
                 logger.debug(f"Unified job {self.instance.id} was canceled while waiting for project file lock")
-                return
+                os.close(lock_fd)  # the lock was never held: closing the file drops nothing that belongs to another task
+                return False
+        self.lock_fd = lock_fd
         waiting_time = time.time() - start_time
 
         if waiting_time > 1.0:
             logger.info(f'Job {unified_job_id} waited {waiting_time} to acquire lock for local source tree for path {lock_path}.')
+        return True
 
     def pre_run_hook(self, instance, private_data_dir):
         """
@@ -1103,6 +1109,7 @@ class SourceControlMixin(BaseTask):
     def sync_and_copy(self, project, private_data_dir, scm_branch=None):
         """Copy project content to private_data_dir, syncing from SCM only if needed.
 
+        Does nothing when the job is canceled while it waits for the lock: the project is not touched then.
         Acquires a shared lock first so concurrent copy-only jobs (e.g. slice jobs) can
         run in parallel. Upgrades to an exclusive lock only when the project tree needs
         to be modified (fresh clone, revision mismatch, or missing cache). DB state is
@@ -1112,7 +1119,8 @@ class SourceControlMixin(BaseTask):
         # LOCK_SH waits for any in-flight LOCK_EX to drain, making the tree stable.
         # Refresh DB state after acquiring so get_sync_needs sees the current revision,
         # then upgrade to LOCK_EX only if a sync is actually required.
-        self.acquire_lock(project, self.instance.id, exclusive=False)
+        if not self.acquire_lock(project, self.instance.id, exclusive=False):
+            return
         is_commit = False
         try:
             original_branch = None
@@ -1126,7 +1134,8 @@ class SourceControlMixin(BaseTask):
                 # process may sync the project. Refresh after re-acquiring so
                 # sync_and_copy_without_lock operates on current DB state.
                 self.release_lock(project)
-                self.acquire_lock(project, self.instance.id, exclusive=True)
+                if not self.acquire_lock(project, self.instance.id, exclusive=True):
+                    return  # canceled while waiting: the lock is not held, nothing is changed
                 if project.pk:
                     project.refresh_from_db()
 
@@ -1741,7 +1750,8 @@ class RunProjectUpdate(BaseTask):
         project_path = instance.project.get_project_path(check_if_exists=False)
 
         if instance.launch_type != 'sync':
-            self.acquire_lock(instance.project, instance.id)
+            if not self.acquire_lock(instance.project, instance.id):
+                return  # canceled while waiting for the lock: leave the project and its cache alone, the run stops as canceled
 
         if not os.path.exists(project_path):
             os.makedirs(project_path)  # used as container mount
@@ -1914,6 +1924,8 @@ class RunProjectUpdate(BaseTask):
 
     def post_run_hook(self, instance, status):
         super(RunProjectUpdate, self).post_run_hook(instance, status)
+        if instance.launch_type != 'sync' and self.lock_fd is None:
+            return  # the lock was never obtained (canceled while waiting): the files belong to the update that holds the lock
         # To avoid hangs, very important to release lock even if errors happen here
         try:
             if self.runner_callback.playbook_new_revision:
