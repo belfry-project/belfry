@@ -1,6 +1,7 @@
 from collections import defaultdict
 import itertools
 import logging
+import secrets
 
 from awxkit.api.resources import resources
 import awxkit.exceptions as exc
@@ -264,71 +265,43 @@ class ApiV2(base.Base):
         for page_cls in itertools.chain(*has_create.page_creation_order(*data_pages)):
             yield page_resource[page_cls]
 
-    def _import_list(self, endpoint, assets):
+    @staticmethod
+    def _describe(asset):
+        kind = (asset.get('natural_key') or {}).get('type') or 'object'
+        identifier = asset.get('name') or asset.get('username') or asset.get('hostname') or asset.get('identifier')
+        return '{} "{}"'.format(kind, identifier)
+
+    def _import_error(self, what, error):
+        log.error('Import of %s failed: %s.', what, error)
+        self._has_error = True
+
+    def _attach_existing(self, endpoint, _page):
+        # A shared object (a label) that already exists is not created again,
+        # so it must still be attached to the object that names it.
+        existing = {item['id'] for item in endpoint.get(all_pages=True).results}
+        if _page['id'] in existing:
+            return
+        try:
+            endpoint.post({'id': _page['id']})
+        except exc.NoContent:  # desired exception on successful (dis)association
+            pass
+
+    def _import_list(self, endpoint, assets, attach=False):
         log.debug("_import_list -- endpoint: %s, assets: %s", endpoint.endpoint, repr(assets))
         post_fields = utils.get_post_fields(endpoint, self._cache)
 
         changed = False
 
         for asset in assets:
-            post_data = {}
-            for field, value in asset.items():
-                if field not in post_fields:
-                    continue
-                if post_fields[field]['type'] in ('id', 'integer') and isinstance(value, dict):
-                    _page = self._cache.get_by_natural_key(value)
-                    post_data[field] = _page['id'] if _page is not None else None
-                else:
-                    post_data[field] = utils.remove_encrypted(value)
-
-            _page = self._cache.get_by_natural_key(asset['natural_key'])
+            what = self._describe(asset)
             try:
-                if _page is None:
-                    if asset['natural_key']['type'] == 'user':
-                        # We should only impose a default password if the resource doesn't exist.
-                        post_data.setdefault('password', 'abc123')
-                    try:
-                        _page = endpoint.post(post_data)
-                    except exc.NoContent:
-                        # desired exception under some circumstances, e.g. labels that already exist
-                        if _page is None and 'name' in post_data:
-                            results = endpoint.get(all_pages=True).results
-                            for item in results:
-                                if item['name'] == post_data['name']:
-                                    _page = item.get()
-                                    break
-                            else:
-                                raise
-                    changed = True
-                    if asset['natural_key']['type'] == 'project':
-                        # When creating a project, we need to wait for its
-                        # first project update to finish so that associated
-                        # JTs have valid options for playbook names
-                        try:
-                            _page.wait_until_completed(timeout=300)
-                        except AssertionError:
-                            # If the project update times out, try to
-                            # carry on in the hopes that it will
-                            # finish before it is needed.
-                            pass
-                else:
-                    # If we are an existing project and our scm_tpye is not changing don't try and import the local_path setting
-                    if asset['natural_key']['type'] == 'project' and 'local_path' in post_data and _page['scm_type'] == post_data['scm_type']:
-                        del post_data['local_path']
-
-                    if asset['natural_key']['type'] == 'user':
-                        _page = _page.patch(**post_data)
-                    else:
-                        _page = _page.put(post_data)
-                    changed = True
-            except (exc.Common, AssertionError) as e:
-                identifier = asset.get("name", None) or asset.get("username", None) or asset.get("hostname", None)
-                log.error(f'{endpoint} "{identifier}": {e}.')
-                self._has_error = True
-                log.debug("post_data: %r", post_data)
+                _page = self._import_one(endpoint, post_fields, asset, what, attach)
+            except Exception as e:  # one failing object never stops the others
+                self._import_error(what, e)
                 continue
-
-            self._cache.set_page(_page)
+            if _page is None:
+                continue
+            changed = True
 
             # Queue up everything related to be either created or assigned.
             for name, S in asset.get('related', {}).items():
@@ -346,21 +319,109 @@ class ApiV2(base.Base):
 
         return changed
 
+    def _import_one(self, endpoint, post_fields, asset, what, attach):
+        """Create or update one object. Returns its page, or None when it failed."""
+        post_data = {}
+        for field, value in asset.items():
+            if field not in post_fields:
+                continue
+            if post_fields[field]['type'] in ('id', 'integer') and isinstance(value, dict):
+                _page = self._cache.get_by_natural_key(value)
+                post_data[field] = _page['id'] if _page is not None else None
+            else:
+                post_data[field] = utils.remove_encrypted(value)
+
+        kind = asset['natural_key']['type']
+
+        if kind == 'schedule' and post_data.get('inventory') is not None and isinstance(asset.get('unified_job_template'), dict):
+            # The export shows the inventory of the template when the schedule has none of its own.
+            # Send it only when it differs from the one of the template: a schedule can only
+            # choose its own inventory when the template asks for it at launch.
+            template = self._cache.get_by_natural_key(asset['unified_job_template'])
+            if template is not None and template.json.get('inventory') == post_data['inventory']:
+                del post_data['inventory']
+
+        _page = self._cache.get_by_natural_key(asset['natural_key'])
+        try:
+            if _page is None:
+                if kind == 'credential' and (post_data.get('team') or post_data.get('user')):
+                    # The export of a credential of a team (or user) also names an organization,
+                    # but the API creates a credential with only one of them.
+                    post_data.pop('organization', None)
+                if kind == 'user' and not post_data.get('password'):
+                    # A new user needs a password, and the export never holds one. Use a random one that is
+                    # shown nowhere, so nobody can sign in until an administrator sets a password
+                    # (or the user signs in with single sign-on).
+                    post_data['password'] = secrets.token_urlsafe(32)
+                    log.warning(
+                        'User "%s" is created with a random password that is not stored anywhere: nobody can sign in with it. '
+                        'Set a password for this user, or let the user sign in with single sign-on.',
+                        post_data.get('username'),
+                    )
+                try:
+                    _page = endpoint.post(post_data)
+                except exc.NoContent:
+                    # desired exception under some circumstances, e.g. labels that already exist
+                    if _page is None and 'name' in post_data:
+                        results = endpoint.get(all_pages=True).results
+                        for item in results:
+                            if item['name'] == post_data['name']:
+                                _page = item.get()
+                                break
+                        else:
+                            raise
+                # A manual project has no project update to wait for.
+                if kind == 'project' and post_data.get('scm_type'):
+                    # When creating a project, we need to wait for its
+                    # first project update to finish so that associated
+                    # JTs have valid options for playbook names
+                    try:
+                        _page.wait_until_completed(timeout=300)
+                    except AssertionError:
+                        # If the project update times out, try to
+                        # carry on in the hopes that it will
+                        # finish before it is needed.
+                        pass
+            else:
+                # If we are an existing project and our scm_tpye is not changing don't try and import the local_path setting
+                if kind == 'project' and 'local_path' in post_data and _page['scm_type'] == post_data['scm_type']:
+                    del post_data['local_path']
+
+                if kind == 'workflow_job_template_node' and (asset.get('related') or {}).get('create_approval_template') and self._has_approval(_page):
+                    # The approval step of the node is compared and kept in _assign_related.
+                    post_data.pop('unified_job_template', None)
+                    post_data.pop('timeout', None)
+
+                if kind == 'user':
+                    if not post_data.get('password'):
+                        post_data.pop('password', None)  # the export holds no password: keep the current one
+                    _page = _page.patch(**post_data)
+                else:
+                    _page = _page.put(post_data)
+                if attach and kind == 'label':
+                    self._attach_existing(endpoint, _page)
+        except (exc.Common, AssertionError) as e:
+            self._import_error(what, e)
+            log.debug("post_data: %r", post_data)
+            return None
+
+        self._cache.set_page(_page)
+        return _page
+
     def _assign_role(self, endpoint, role):
         if 'content_object' not in role:
             return
         obj_page = self._cache.get_by_natural_key(role['content_object'])
         if obj_page is None:
             return
-        role_page = obj_page.get_object_role(role['name'], by_name=True)
         try:
+            role_page = obj_page.get_object_role(role['name'], by_name=True)
             endpoint.post({'id': role_page['id']})
         except exc.NoContent:  # desired exception on successful (dis)association
             pass
         except exc.Common as e:
-            log.error("Role assignment failed: %s.", e)
+            log.error("Role assignment failed for %s of %s: %s.", role.get('name'), role.get('content_object'), e)
             self._has_error = True
-            log.debug("post_data: %r", {'id': role_page['id']})
 
     def _assign_membership(self):
         for _page, indexed_roles in self._roles:
@@ -376,41 +437,94 @@ class ApiV2(base.Base):
                 for role in indexed_roles.get(content_type, []):
                     self._assign_role(role_endpoint, role)
 
+    def _survey_spec_for_import(self, endpoint, _page, spec):
+        """A survey of a password question is exported with the default "$encrypted$", but the API accepts that
+        only when the question already has a default. Make such a question without a default and say so."""
+        if not isinstance(spec, dict) or not isinstance(spec.get('spec'), list):
+            return spec
+        current = None
+        questions = []
+        for question in spec['spec']:
+            default = question.get('default') if isinstance(question, dict) else None
+            if isinstance(question, dict) and question.get('type') == 'password' and isinstance(default, str) and default.startswith('$encrypted$'):
+                if current is None:
+                    try:
+                        current = {q.get('variable'): q for q in (endpoint.get().json.get('spec') or [])}
+                    except exc.Common:
+                        current = {}
+                old = current.get(question.get('variable'), {})
+                old_default = old.get('default') if old.get('type') == 'password' else None
+                if not (isinstance(old_default, str) and (old_default.startswith('$encrypted$') or old_default == '')):
+                    question = {k: v for k, v in question.items() if k != 'default'}
+                    log.warning(
+                        'Survey of %s: the password question "%s" is imported without a default, because the export does not contain secrets.',
+                        self._describe_page(_page),
+                        question.get('question_name') or question.get('variable'),
+                    )
+            questions.append(question)
+        return dict(spec, spec=questions)
+
+    @staticmethod
+    def _describe_page(_page):
+        kind = _page.json.get('type') or 'object'
+        return '{} "{}"'.format(kind, _page.json.get('name'))
+
+    @staticmethod
+    def _has_approval(node):
+        template = (node.json.get('summary_fields') or {}).get('unified_job_template') or {}
+        return template.get('unified_job_type') == 'workflow_approval'
+
+    def _approval_unchanged(self, node, wanted):
+        """True when the approval step of the node is already as in the file: it is replaced by a new one otherwise."""
+        if not self._has_approval(node) or wanted.get('execution_environment'):
+            return False
+        current = node.related['unified_job_template'].get().json
+        return all(current.get(field) == wanted.get(field) for field in ('name', 'description', 'timeout'))
+
     def _assign_related(self):
         for _page, name, related_set in self._related:
-            endpoint = _page.related[name]
-            if isinstance(related_set, dict):  # Related that are just json blobs, e.g. survey_spec
-                endpoint.post(related_set)
-                continue
+            what = '{} of {}'.format(name, self._describe_page(_page))
+            try:
+                self._assign_related_one(_page, name, related_set)
+            except Exception as e:  # one failing relation never stops the others
+                self._import_error(what, e)
 
-            if 'natural_key' not in related_set[0]:  # It is an attach set
-                # Try to impedance match
-                related = endpoint.get(all_pages=True)
-                existing = {rel['id'] for rel in related.results}
-                for item in related_set:
-                    rel_page = self._cache.get_by_natural_key(item)
-                    if rel_page is None:
-                        log.error("Could not find matching object in Tower for imported relation, item: %r", item)
-                        self._has_error = True
-                        continue
-                    if rel_page['id'] in existing:
-                        continue
-                    try:
-                        post_data = {'id': rel_page['id']}
-                        endpoint.post(post_data)
-                        log.error("endpoint: %s, id: %s", endpoint.endpoint, rel_page['id'])
-                        self._has_error = True
-                    except exc.NoContent:  # desired exception on successful (dis)association
-                        pass
-                    except exc.Common as e:
-                        log.error("Object association failed: %s.", e)
-                        self._has_error = True
-                        log.debug("post_data: %r", post_data)
-            else:  # It is a create set
-                self._cache.get_page(endpoint)
-                self._import_list(endpoint, related_set)
+    def _assign_related_one(self, _page, name, related_set):
+        endpoint = _page.related[name]
+        if isinstance(related_set, dict):  # Related that are just json blobs, e.g. survey_spec
+            if name == 'survey_spec':
+                related_set = self._survey_spec_for_import(endpoint, _page, related_set)
+            if name == 'create_approval_template' and self._approval_unchanged(_page, related_set):
+                return
+            endpoint.post(related_set)
+            return
 
-            # FIXME: deal with pruning existing relations that do not match the import set
+        if 'natural_key' not in related_set[0]:  # It is an attach set
+            # Try to impedance match
+            related = endpoint.get(all_pages=True)
+            existing = {rel['id'] for rel in related.results}
+            for item in related_set:
+                rel_page = self._cache.get_by_natural_key(item)
+                if rel_page is None:
+                    log.error("Could not find matching object in Tower for imported relation of %s, item: %r", self._describe_page(_page), item)
+                    self._has_error = True
+                    continue
+                if rel_page['id'] in existing:
+                    continue
+                try:
+                    post_data = {'id': rel_page['id']}
+                    endpoint.post(post_data)
+                except exc.NoContent:  # desired exception on successful (dis)association
+                    pass
+                except exc.Common as e:
+                    log.error("Object association failed for %s (%s): %s.", self._describe_page(_page), name, e)
+                    self._has_error = True
+                    log.debug("post_data: %r", post_data)
+        else:  # It is a create set
+            self._cache.get_page(endpoint)
+            self._import_list(endpoint, related_set, attach=True)
+
+        # FIXME: deal with pruning existing relations that do not match the import set
 
     def import_assets(self, data):
         self._cache = page.PageCache(self.connection)
