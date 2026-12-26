@@ -71,12 +71,12 @@ def test_sweep_sends_a_lost_notification_and_leaves_the_others(pending, sends):
     from awx.main.models import Notification
     from awx.main.tasks import system
 
-    lost, fresh, old, done = pending(10), pending(0), pending(24 * 60), pending(10, 'successful')
+    lost, fresh, old, done = pending(10), pending(0), pending(5 * 60), pending(10, 'successful')
     system.send_pending_notifications()
-    assert sends.call_count == 1
+    assert sends.call_count == 2
     assert Notification.objects.get(pk=lost).status == 'successful'
-    assert Notification.objects.get(pk=fresh).status == 'pending'
-    assert Notification.objects.get(pk=old).status == 'pending'
+    assert Notification.objects.get(pk=fresh).status == 'pending'  # the normal message may still come
+    assert Notification.objects.get(pk=old).status == 'successful'  # waited long, is not dropped without a try (see test_notification_sweeper.py)
     assert Notification.objects.get(pk=done).status == 'successful'
 
 
