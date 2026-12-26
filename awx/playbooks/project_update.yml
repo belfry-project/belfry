@@ -42,7 +42,29 @@
     - name: Update project using git
       tags:
         - update_git
+      vars:
+        # A branch, tag or commit that was removed from the remote must not be used from the copy that is left from an earlier update.
+        # Not done when the project only moves to the revision of an earlier update (scm_strict_ref is false).
+        git_strict_ref: "{{ scm_strict_ref | default(false) | bool }}"
+        git_refspec_into_heads: "{{ (scm_refspec | default('')).split(':')[-1].startswith('refs/heads/') }}"
       block:
+        - name: Check for an existing git repository
+          ansible.builtin.stat:
+            path: "{{ project_path }}/.git"
+          register: git_dir
+          when: git_strict_ref
+
+        - name: Forget branches and tags that no longer exist at the remote
+          ansible.builtin.shell: |
+            set -e
+            git config fetch.prune true
+            git for-each-ref --format='delete %(refname)' refs/tags | git update-ref --stdin
+          args:
+            chdir: "{{ project_path }}"
+          changed_when: false
+          failed_when: false
+          when: git_strict_ref and git_dir.stat.exists | default(false)
+
         - name: Update project using git
           ansible.builtin.git:
             dest: "{{ project_path | quote }}"
@@ -53,6 +75,47 @@
             track_submodules: "{{ scm_track_submodules | default(omit) }}"
             accept_hostkey: "{{ scm_accept_hostkey | default(omit) }}"
           register: git_result
+          failed_when: false
+
+        - name: Stop when the git update failed
+          ansible.builtin.fail:
+            msg: >-
+              {{ git_result.msg }}{{ ' - the branch, tag or commit ' ~ scm_branch ~ ' may no longer exist in the remote repository.'
+              if (git_result.msg | default('')).startswith('Failed to checkout') else '' }}
+          when: "'after' not in git_result"
+
+        - name: Check that the branch, tag or commit still exists at the remote
+          ansible.builtin.shell: |
+            v={{ scm_branch | quote }}
+            [ "$v" = HEAD ] && exit 0
+            git show-ref --verify --quiet "refs/remotes/origin/$v" && exit 0
+            git show-ref --verify --quiet "refs/tags/$v" && exit 0
+            # a branch of this directory that the remote does not have any more is an old copy
+            if git show-ref --verify --quiet "refs/heads/$v"; then
+              [ "{{ git_refspec_into_heads | lower }}" = true ] && exit 0
+              exit 3
+            fi
+            # a commit has to be part of a branch, tag or fetched reference
+            if printf %s "$v" | grep -Eq '^[0-9a-fA-F]{4,64}$' && git cat-file -e "$v^{commit}" 2>/dev/null; then
+              [ -n "$(git for-each-ref --count=1 --contains "$v" refs/remotes refs/tags)" ] && exit 0
+              [ "{{ git_refspec_into_heads | lower }}" = true ] && [ -n "$(git for-each-ref --count=1 --contains "$v" refs/heads)" ] && exit 0
+              exit 4
+            fi
+            exit 0
+          args:
+            chdir: "{{ project_path }}"
+            executable: /bin/bash
+          register: git_ref_check
+          changed_when: false
+          failed_when: false
+          when: git_strict_ref and ('after' in git_result)
+
+        - name: Fail when the branch, tag or commit no longer exists at the remote
+          ansible.builtin.fail:
+            msg: >-
+              {{ scm_branch }} no longer exists in the remote repository (it was removed or replaced since the last update),
+              so the project was not updated. Choose another branch, tag or commit.
+          when: git_ref_check.rc | default(0) in [3, 4]
 
         - name: Set the git repository version
           ansible.builtin.set_fact:
