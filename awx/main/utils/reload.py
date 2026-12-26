@@ -41,3 +41,18 @@ def supervisor_service_command(command, service='*', communicate=True):
 def stop_local_services(communicate=True):
     logger.warning('Stopping services on this node in response to user action')
     supervisor_service_command(command='stop', communicate=communicate)
+
+
+def restart_container():
+    """End the supervisor of this container. It is the main process, so the container ends and Kubernetes starts it again.
+
+    Unlike stop_local_services, which leaves a container that runs and does nothing, this is visible (the restarts are counted) and it
+    recovers without help when the reason is gone.
+    """
+    logger.warning('Shutting down the supervisor of this container, Kubernetes starts the container again')
+    args = ['supervisorctl']
+    supervisor_config_path = os.getenv('SUPERVISOR_CONFIG_PATH', None)
+    if supervisor_config_path:
+        args.extend(['-c', supervisor_config_path])
+    # not waited for: this process is one of those that are stopped
+    subprocess.Popen(args + ['shutdown'], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)

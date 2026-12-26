@@ -100,7 +100,7 @@ from awx.main.tasks.receptor import (
 )
 from awx.main.utils.common import ignore_inventory_computed_fields, ignore_inventory_group_removal
 from awx.main.utils.migration import is_database_synchronized
-from awx.main.utils.reload import stop_local_services
+from awx.main.utils.reload import restart_container, stop_local_services
 
 logger = logging.getLogger('awx.main.tasks.system')
 
@@ -1014,7 +1014,8 @@ def _heartbeat_check_versions(this_inst, instance_list):
         if Version(other_inst.version.split('-', 1)[0]) > Version(awx_application_version.split('-', 1)[0]) and not settings.DEBUG:
             logger.error(
                 "Host {} reports version {}, but this node {} is at {}, shutting down. If {} no longer exists, it is ignored when its heartbeat "
-                "is {} seconds old (or remove its record with: awx-manage deprovision_instance --hostname={}); then restart this pod.".format(
+                "is {} seconds old (or remove its record with: awx-manage deprovision_instance --hostname={}). On Kubernetes this container starts again "
+                "until then; elsewhere, restart the services.".format(
                     other_inst.hostname,
                     other_inst.version,
                     this_inst.hostname,
@@ -1024,15 +1025,18 @@ def _heartbeat_check_versions(this_inst, instance_list):
                     other_inst.hostname,
                 )
             )
-            # The services stop and nothing starts them again, so this node must not look ready: the readiness check of the
-            # pod fails and the reason is shown on the instance. A restart of the pod starts it again.
+            # The reason is shown on the instance. On Kubernetes the container then starts again, and again as long as the other node is
+            # there: a node that is gone is ignored after a while, so this node goes on without help. Elsewhere the services stay stopped.
             this_inst.mark_offline(
-                errors='Host {} runs version {}, which is higher than {} of this node. The services of this node are stopped.'.format(
+                errors='Host {} runs version {}, which is higher than {} of this node. This node does no work until that node is gone.'.format(
                     other_inst.hostname, other_inst.version, this_inst.version
                 )
             )
             # Shutdown signal will set the capacity to zero to ensure no Jobs get added to this instance.
-            stop_local_services(communicate=False)
+            if settings.IS_K8S:
+                restart_container()
+            else:
+                stop_local_services(communicate=False)
             raise RuntimeError("Shutting down.")
 
 

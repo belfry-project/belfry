@@ -8,6 +8,7 @@ from awx.main.management.commands.check_instance_ready import Command
 from awx.main.models import Instance
 from awx.main.tasks import system
 from awx.main.tasks.system import _heartbeat_check_versions
+from awx.main.utils import reload
 
 THIS = 'task-new'
 PEER = 'task-old'
@@ -86,3 +87,21 @@ def test_old_node_stops_during_a_rolling_upgrade_but_the_new_node_goes_on(nodes,
     stop.assert_not_called()
     new.refresh_from_db()
     assert new.node_state == Instance.States.READY
+
+
+@pytest.mark.django_db
+def test_on_kubernetes_the_container_starts_again_instead_of_staying_idle(nodes, stop, settings):
+    settings.DEBUG, settings.IS_K8S = False, True
+    this, peer = nodes
+    with mock.patch.object(system, 'restart_container') as restart_container, pytest.raises(RuntimeError):
+        check(this)
+    restart_container.assert_called_once()
+    stop.assert_not_called()  # stopped services in a container that runs would look healthy and do nothing
+
+
+@pytest.mark.django_db  # the filter of the log reads a setting
+def test_restart_container_ends_the_supervisor_with_its_own_configuration(monkeypatch):
+    monkeypatch.setenv('SUPERVISOR_CONFIG_PATH', '/etc/supervisord_task.conf')
+    with mock.patch.object(reload.subprocess, 'Popen') as popen:
+        reload.restart_container()
+    assert popen.call_args.args[0] == ['supervisorctl', '-c', '/etc/supervisord_task.conf', 'shutdown']
