@@ -788,7 +788,18 @@ class Job(UnifiedJob, JobOptions, SurveyJobMixin, JobNotificationMixin, TaskMana
                 time.sleep(0.25)
                 if self.job_host_summaries.exists():
                     break
-        for h in self.job_host_summaries.all():
+        summaries = self.job_host_summaries.all()
+        hosts_left_out = 0
+        limit = getattr(settings, 'NOTIFICATION_MAX_HOSTS', 0)
+        total = summaries.count() if limit else 0
+        if limit and total > limit:
+            # A message with thousands of hosts is too large for many destinations: the hosts that need attention come first
+            needs_attention = models.Q(failed=True) | models.Q(dark__gt=0) | models.Q(failures__gt=0)
+            summaries = summaries.annotate(
+                _attention=models.Case(models.When(needs_attention, then=0), default=1, output_field=models.IntegerField())
+            ).order_by('_attention', 'host_name')[:limit]
+            hosts_left_out = total - limit
+        for h in summaries:
             all_hosts[h.host_name] = dict(
                 failed=h.failed,
                 changed=h.changed,
@@ -811,6 +822,8 @@ class Job(UnifiedJob, JobOptions, SurveyJobMixin, JobNotificationMixin, TaskMana
                 hosts=all_hosts,
             )
         )
+        if hosts_left_out:
+            data['hosts_left_out'] = hosts_left_out
         return data
 
     def _resources_sufficient_for_launch(self):

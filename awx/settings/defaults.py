@@ -543,6 +543,9 @@ AWX_TASK_ENV = {}
 # Seconds a notification waits for its destination to answer
 NOTIFICATION_SEND_TIMEOUT = 30
 
+# Hosts that the metadata of a job in a notification message lists (0: all)
+NOTIFICATION_MAX_HOSTS = 500
+
 # Seconds a lookup in an external vault may take (5 to 600)
 CREDENTIAL_LOOKUP_TIME_LIMIT = 60
 

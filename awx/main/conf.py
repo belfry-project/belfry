@@ -128,6 +128,22 @@ register(
 )
 
 register(
+    'NOTIFICATION_MAX_HOSTS',
+    field_class=fields.IntegerField,
+    min_value=0,
+    default=500,
+    label=_('Maximum Number of Hosts in a Notification'),
+    help_text=_(
+        'The metadata of a job in a notification message lists the hosts of the job. For a job with more hosts than this number, '
+        'the message lists this many of them, the hosts that failed or were unreachable first, and says how many were left out '
+        'in the value hosts_left_out. The counts of the job (host_status_counts) still cover every host. '
+        'Use 0 to list every host.'
+    ),
+    category=_('System'),
+    category_slug='system',
+)
+
+register(
     'NOTIFICATION_SEND_TIMEOUT',
     field_class=fields.IntegerFieldWithInputLimit,  # a larger value saved before the limit existed is still used
     min_value=1,
