@@ -9,6 +9,7 @@ from awx.api.fields import VerbatimField
 from awx.api.serializers import BaseSerializer, PlainSerializerCleanTextMixin
 from awx.conf.models import Setting
 from awx.conf import settings_registry
+from awx.main.utils.encryption import is_reserved_secret, reserved_secret_message
 
 
 class SettingSerializer(BaseSerializer):
@@ -47,6 +48,8 @@ class SettingFieldMixin(object):
         return obj
 
     def to_internal_value(self, value):
+        if getattr(self, 'encrypted', False) and is_reserved_secret(value):
+            raise serializers.ValidationError(reserved_secret_message(self.field_name))
         if getattr(self, 'encrypted', False) and isinstance(value, str) and value.startswith('$encrypted$'):
             raise serializers.SkipField()
         obj = super(SettingFieldMixin, self).to_internal_value(value)

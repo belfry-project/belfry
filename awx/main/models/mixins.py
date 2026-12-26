@@ -22,7 +22,7 @@ from ansible_base.lib.utils.models import prevent_search
 
 from awx.main.utils import parse_yaml_or_json, get_custom_venv_choices, get_licenser, polymorphic
 from awx.main.utils.execution_environments import get_default_execution_environment
-from awx.main.utils.encryption import decrypt_value, get_encryption_key, is_encrypted
+from awx.main.utils.encryption import decrypt_value, get_encryption_key, is_encrypted, is_reserved_secret, reserved_secret_message
 from awx.main.utils.polymorphic import build_polymorphic_ctypes_map
 from awx.main.fields import AskForField
 from awx.main.constants import ACTIVE_STATES
@@ -273,6 +273,11 @@ class SurveyJobTemplateMixin(models.Model):
                 key = survey_element.get('variable', None)
                 value = data.get(key, None)
                 validate_required = 'required' not in _exclude_errors
+                if is_reserved_secret(value) and survey_element.get('type') == 'password' and not (extra_passwords and key in extra_passwords):
+                    # typed by the user: only an answer that was encrypted by Belfry for a saved launch (a relaunch) may start with $encrypted$
+                    survey_errors.append(reserved_secret_message(key))
+                    rejected[key] = extra_vars.pop(key)
+                    continue
                 if extra_passwords and key in extra_passwords and is_encrypted(value):
                     element_errors = self._survey_element_validation(
                         survey_element, {key: decrypt_value(get_encryption_key('value', pk=None), value)}, validate_required=validate_required

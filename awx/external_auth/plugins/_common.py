@@ -14,6 +14,7 @@ from ansible_base.authentication.social_auth import SocialAuthMixin
 from ansible_base.lib.serializers.fields import BooleanField, CharField, URLField
 
 from awx.external_auth import errors
+from awx.main.utils.encryption import is_reserved_secret, reserved_secret_message
 
 logger = logging.getLogger('awx.external_auth.plugins')
 
@@ -176,6 +177,14 @@ class ExternalLoginMixin(SocialAuthMixin):
                 self.check_can_enable(instance)
             return data
         configuration = data['configuration']
+        previous_configuration = (instance.configuration if instance else None) or {}
+        refused = {
+            name: [reserved_secret_message(name)]
+            for name in self.configuration_encrypted_fields
+            if is_reserved_secret(configuration.get(name)) and configuration.get(name) != previous_configuration.get(name)
+        }
+        if refused:
+            raise ValidationError({'configuration': refused})
         if instance:
             slug = instance.slug
         else:

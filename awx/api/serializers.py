@@ -127,6 +127,7 @@ from awx.main.utils import (
 
 from awx.main.utils.filters import SmartFilter
 from awx.main.utils import fact_search
+from awx.main.utils.encryption import is_reserved_secret, reserved_secret_message
 from awx.main.utils.plugins import load_combined_inventory_source_options
 from awx.main.constants import CENSOR_VALUE
 from awx.main.utils.api_tokens import authentication_kind, record_token_activity
@@ -4608,6 +4609,9 @@ class LaunchConfigurationBaseSerializer(BaseSerializer):
                 # but first, make a copy or else this is referenced by request.data, and
                 # user could get encrypted string in form data in API browser
                 attrs['extra_data'] = extra_data.copy()
+                reserved = [key for key in password_dict if is_reserved_secret(attrs['extra_data'].get(key))]
+                if reserved:
+                    raise serializers.ValidationError({"extra_data": [reserved_secret_message(key) for key in reserved]})
                 encrypt_dict(attrs['extra_data'], password_dict.keys())
                 # For any raw $encrypted$ string, either
                 # - replace with existing DB value
@@ -5862,6 +5866,9 @@ class NotificationTemplateSerializer(CleanTextMixin, BaseSerializer):
                 continue
             if field_type == "list" and len(field_val) < 1:
                 error_list.append(_("No values specified for field '{}'").format(field))
+                continue
+            if field_type == "password" and is_reserved_secret(field_val):
+                error_list.append(reserved_secret_message(field))
                 continue
             if field_type == "password" and field_val == "$encrypted$" and object_actual is not None:
                 password_fields_to_forward.append(field)

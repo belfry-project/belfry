@@ -107,6 +107,18 @@ class TestSecrets:
         auth = Authenticator.objects.get(pk=pk)
         assert auth.configuration['SECRET'] == 'topsecret' and auth.configuration['KEY'] == 'changed'
 
+    @pytest.mark.parametrize('value', ['$encrypted$abc', '$encrypted$UTF8$AESCBC$AAAA'])
+    def test_secret_that_starts_with_encrypted_is_refused(self, client, admin, value):
+        client.force_login(admin)
+        pk = post(client, '/api/v2/authenticators/', oidc_body()).json()['id']
+        cfg = client.get(f'/api/v2/authenticators/{pk}/').json()['configuration']
+        cfg['SECRET'] = value
+        resp = patch(client, f'/api/v2/authenticators/{pk}/', {'configuration': cfg})
+        assert resp.status_code == 400 and 'SECRET' in resp.content.decode() and '$encrypted$' in resp.content.decode()
+        resp = post(client, '/api/v2/authenticators/', {**oidc_body(SECRET=value), 'name': 'other'})
+        assert resp.status_code == 400, resp.content
+        assert 'SECRET' in resp.content.decode()
+
     def test_secret_not_in_logs_or_activity(self, client, admin, caplog):
         import logging
 

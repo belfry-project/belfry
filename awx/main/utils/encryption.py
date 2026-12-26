@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 
 import base64
+import binascii
 import hashlib
 import logging
 from collections import namedtuple
@@ -9,10 +10,41 @@ from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.backends import default_backend
 from cryptography.hazmat.primitives.ciphers import algorithms
 from django.utils.encoding import smart_str, smart_bytes
+from django.utils.translation import gettext_lazy as _
 
-__all__ = ['get_encryption_key', 'encrypt_field', 'decrypt_field', 'encrypt_value', 'decrypt_value', 'encrypt_dict']
+__all__ = [
+    'get_encryption_key',
+    'encrypt_field',
+    'decrypt_field',
+    'encrypt_value',
+    'decrypt_value',
+    'encrypt_dict',
+    'UnreadableSecret',
+    'is_reserved_secret',
+    'reserved_secret_message',
+]
 
 logger = logging.getLogger('awx.main.utils.encryption')
+
+
+ENCRYPTED_PLACEHOLDER = '$encrypted$'
+
+
+class UnreadableSecret(ValueError):
+    """A saved value starts with $encrypted$ but is not a value that was saved by Belfry, so it cannot be decrypted."""
+
+
+def is_reserved_secret(value):
+    """A secret that a user typed and that starts with $encrypted$. The API gives back the placeholder $encrypted$ alone for a saved secret and takes
+    it back as "keep the saved value". Anything longer would be taken for an encrypted value and be stored as plain text, so it is refused."""
+    return isinstance(value, str) and value.startswith(ENCRYPTED_PLACEHOLDER) and value != ENCRYPTED_PLACEHOLDER
+
+
+def reserved_secret_message(name):
+    return _(
+        "The value for '%(name)s' starts with $encrypted$, which is reserved: the API shows a saved secret as $encrypted$ alone, "
+        "and sending $encrypted$ alone keeps the saved value. Use a value that does not start with $encrypted$."
+    ) % {'name': name}
 
 
 class Fernet256(Fernet):
@@ -130,10 +162,15 @@ def decrypt_value(encryption_key, value):
     utf8 = raw_data.startswith('UTF8$')
     if utf8:
         raw_data = raw_data[len('UTF8$') :]
-    algo, b64data = raw_data.split('$', 1)
-    if algo != 'AESCBC':
-        raise ValueError('unsupported algorithm: %s' % algo)
-    encrypted = base64.b64decode(b64data)
+    try:
+        algo, b64data = raw_data.split('$', 1)
+        if algo != 'AESCBC':
+            raise ValueError('unsupported algorithm: %s' % algo)
+        encrypted = base64.b64decode(b64data)
+    except (ValueError, binascii.Error):
+        raise UnreadableSecret(
+            _('A saved secret value starts with $encrypted$ but it is not a value that Belfry saved, so it cannot be read. Enter the value again.')
+        ) from None
     f = Fernet256(encryption_key)
     value = f.decrypt(encrypted)
     return smart_str(value)
@@ -159,6 +196,8 @@ def decrypt_field(instance, field_name, subfield=None, secret_key=None):
 
     try:
         return smart_str(decrypt_value(key, value))
+    except UnreadableSecret as exc:
+        raise UnreadableSecret(_("The saved value of '%(name)s' cannot be read. %(reason)s") % {'name': field_name, 'reason': exc}) from None
     except InvalidToken:
         logger.exception(
             "Failed to decrypt `%s(pk=%s).%s`; if you've recently restored from "

@@ -35,7 +35,9 @@ from rest_framework import serializers
 
 # AWX
 from awx.main.utils.filters import SmartFilter
-from awx.main.utils.encryption import encrypt_value, decrypt_value, get_encryption_key
+from cryptography.fernet import InvalidToken
+
+from awx.main.utils.encryption import encrypt_value, decrypt_value, get_encryption_key, is_reserved_secret, reserved_secret_message, UnreadableSecret
 from awx.main.validators import validate_ssh_private_key
 from awx.main.constants import ENV_BLOCKLIST
 from awx.main import utils
@@ -457,6 +459,7 @@ class CredentialInputField(JSONSchemaField):
                 model_instance.inputs[unset] = default_value
 
         decrypted_values = {}
+        secret_errors = {}
         for k, v in value.items():
             if all([k in model_instance.credential_type.secret_fields, v != '$encrypted$', model_instance.pk]):
                 if not isinstance(model_instance.inputs.get(k), str):
@@ -465,9 +468,23 @@ class CredentialInputField(JSONSchemaField):
                         code='invalid',
                         params={'value': v},
                     )
-                decrypted_values[k] = utils.decrypt_field(model_instance, k)
+                try:
+                    decrypted_values[k] = utils.decrypt_field(model_instance, k)
+                except (UnreadableSecret, InvalidToken) as exc:
+                    # A value that starts with $encrypted$ and is not a saved value of this credential: typed by the user, or saved by an older version.
+                    saved = type(model_instance).objects.filter(pk=model_instance.pk).values_list('inputs', flat=True).first() or {}
+                    if v != saved.get(k):
+                        secret_errors[k] = [reserved_secret_message(k)]
+                    elif isinstance(exc, UnreadableSecret):
+                        decrypted_values[k] = '$encrypted$'  # saved as it is, not changed now: the rest of the credential can still be edited
+                    else:
+                        raise
             else:
+                if k in model_instance.credential_type.secret_fields and is_reserved_secret(v):
+                    secret_errors[k] = [reserved_secret_message(k)]
                 decrypted_values[k] = v
+        if secret_errors:
+            raise serializers.ValidationError({'inputs': secret_errors})
 
         # don't allow secrets with $encrypted$ on new object creation
         if not model_instance.pk:
