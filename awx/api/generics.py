@@ -43,7 +43,7 @@ from ansible_base.rbac.permission_registry import permission_registry
 from ansible_base.jwt_consumer.common.util import validate_x_trusted_proxy_header
 
 # AWX
-from awx.main.dispatch import task_pod_is_listening
+from awx.main.dispatch import get_task_queuename, task_pod_is_listening
 from awx.main.models import UnifiedJob, UnifiedJobTemplate, User, Role, Credential, WorkflowJobTemplateNode, WorkflowApprovalTemplate
 from awx.main.models.rbac import give_creator_permissions
 from awx.main.access import optimize_queryset
@@ -883,12 +883,16 @@ class ResourceAccessList(ParentMixin, ListAPIView):
         return User.objects.filter(roles__in=list(ancestors)).distinct()
 
 
-def trigger_delayed_deep_copy(*args, **kwargs):
+def trigger_delayed_deep_copy(*args, queue=None, **kwargs):
+    """Send the copy of the related objects to a task pod after the commit; queue is the one that was asked before the copy."""
     from awx.main.tasks.system import deep_copy_model_obj
 
     def send():
         try:
-            deep_copy_model_obj.delay(*args, **kwargs)
+            if queue:
+                deep_copy_model_obj.apply_async(args=args, kwargs=kwargs, queue=queue)
+            else:
+                deep_copy_model_obj.delay(*args, **kwargs)
         except Exception:
             logger.exception(
                 f'The message to copy the related objects could not be sent ({args[1]} {args[2]} to {args[3]}); the copy stays incomplete. '
@@ -1046,7 +1050,8 @@ class CopyAPIView(GenericAPIView):
         serializer = self.get_serializer(data=request.data)
         if not serializer.is_valid():
             return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
-        if self._copy_needs_task_pod() and not task_pod_is_listening():
+        task_queue = get_task_queuename() if self._copy_needs_task_pod() else None
+        if task_queue and not task_pod_is_listening(task_queue):
             # The related objects are copied by a task pod; a message to nobody is lost. Nothing is created yet.
             return Response(
                 {'detail': _('The copy cannot be started now because no task pod answers. Try again in a moment.')},
@@ -1063,7 +1068,7 @@ class CopyAPIView(GenericAPIView):
             if hasattr(type(self), 'deep_copy_permission_check_func'):
                 permission_check_func = (type(self).__module__, type(self).__name__, 'deep_copy_permission_check_func')
             trigger_delayed_deep_copy(
-                self.model.__module__, self.model.__name__, obj.pk, new_obj.pk, request.user.pk, permission_check_func=permission_check_func
+                self.model.__module__, self.model.__name__, obj.pk, new_obj.pk, request.user.pk, permission_check_func=permission_check_func, queue=task_queue
             )
         serializer = self._get_copy_return_serializer(new_obj)
         headers = {'Location': new_obj.get_absolute_url(request=request)}
