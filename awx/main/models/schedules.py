@@ -2,6 +2,7 @@
 # All Rights Reserved.
 
 import datetime
+import functools
 import logging
 import re
 
@@ -93,6 +94,118 @@ def _fast_forward_rrule(rrule, ref_dt=None):
     new_start = rrule._dtstart + interval_aligned_offset
     new_rrule = rrule.replace(dtstart=new_start)
     return new_rrule
+
+
+class NeverMatchingRule(dateutil.rrule.rrule):
+    """A rule that has no occurrence at all, for example 30 February.
+
+    dateutil looks for a first match until the year 9999, which costs seconds of CPU. A rule that is known never to match
+    is switched to this class, so it ends at once.
+    """
+
+    def _iter(self):
+        return iter(())
+
+
+# What a rule can only match when these parts allow some calendar day. The Gregorian calendar repeats every 400 years,
+# so a rule that has no match in 400 years has none at all. INTERVAL, COUNT, UNTIL and the time parts do not matter here.
+_CALENDAR_PARTS = ('bymonth', 'bymonthday', 'byyearday', 'byweekno', 'byweekday', 'byeaster', 'bysetpos', 'wkst')
+_CONSTRAINING_PARTS = ('bymonthday', 'byyearday', 'byweekno', 'bysetpos')
+
+
+@functools.lru_cache(maxsize=1024)
+def _calendar_has_match(freq, parts):
+    probe = dateutil.rrule.rrule(freq, dtstart=datetime.datetime(datetime.MAXYEAR - 400, 1, 1), interval=1, **dict(parts))
+    return next(iter(probe), None) is not None
+
+
+def rule_can_match(rule):
+    """False only when the rule can be shown never to match; when in doubt True. Cheap for the common rules."""
+    original = rule._original_rule
+    if not any(original.get(name) for name in _CONSTRAINING_PARTS):
+        return True
+    freq = rule._freq
+    if original.get('bysetpos'):
+        # BYSETPOS counts the times of a day as well, and only YEARLY and MONTHLY keep it a calendar question
+        if freq not in (dateutil.rrule.YEARLY, dateutil.rrule.MONTHLY) or any(original.get(name) for name in ('byhour', 'byminute', 'bysecond')):
+            return True
+    else:
+        freq = dateutil.rrule.YEARLY
+    parts = tuple(
+        sorted(
+            (name, original[name] if not isinstance(original[name], list) else tuple(original[name]))
+            for name in _CALENDAR_PARTS
+            if original.get(name) is not None
+        )
+    )
+    try:
+        return _calendar_has_match(freq, parts)
+    except Exception:
+        return True
+
+
+def _mark_never_matching(rules):
+    for rule in rules:
+        if type(rule) is dateutil.rrule.rrule and not rule_can_match(rule):
+            rule.__class__ = NeverMatchingRule
+
+
+_WINDOW_FREQS = (dateutil.rrule.MINUTELY, dateutil.rrule.HOURLY, dateutil.rrule.DAILY, dateutil.rrule.WEEKLY)
+
+
+def _aligned_near(rule, ref_dt):
+    """The same rule, but with a dtstart close before ref_dt that gives the same occurrences from there on."""
+    if rule._count or rule._freq not in _WINDOW_FREQS or rule._dtstart >= ref_dt:
+        return rule
+    if rule._freq in (dateutil.rrule.MINUTELY, dateutil.rrule.HOURLY):
+        return _fast_forward_rrule(rule, ref_dt=ref_dt)
+    ref_dt = ref_dt.astimezone(rule._dtstart.tzinfo)
+    period = (rule._interval or 1) * (7 if rule._freq == dateutil.rrule.WEEKLY else 1)
+    periods = (ref_dt.replace(tzinfo=None) - rule._dtstart.replace(tzinfo=None)).days // period
+    if periods < 1:
+        return rule
+    return rule.replace(dtstart=rule._dtstart + datetime.timedelta(days=periods * period))
+
+
+def _last_occurrence_near_end(ruleset):
+    """The last occurrence of a ruleset with an end, without walking along all occurrences from the start.
+
+    Looks backwards from the latest possible end in windows that double in size, each window with rules that start
+    near the window. Returns None when this way cannot be used, the caller then walks the whole ruleset.
+    """
+    rules = list(ruleset._rrule) + list(ruleset._exrule)
+    if not ruleset._rrule or any(r._freq not in _WINDOW_FREQS and type(r) is not NeverMatchingRule for r in rules):
+        return None
+    upper = []
+    for r in ruleset._rrule:
+        if r._until:
+            upper.append(r._until)
+        elif r._count:
+            try:
+                upper.append(r[-1])
+            except IndexError:
+                pass
+    upper += list(ruleset._rdate)
+    first = min([r._dtstart for r in rules] + list(ruleset._rdate))
+    if not upper:
+        return None  # nothing at all, the caller finds out
+    hi = max(upper)
+    width = datetime.timedelta(days=2)
+    while True:
+        lo = hi - width
+        if lo <= first:
+            return None
+        window = dateutil.rrule.rruleset()
+        window._rrule = [_aligned_near(r, lo - width) for r in ruleset._rrule]
+        window._exrule = [_aligned_near(r, lo - width) for r in ruleset._exrule]
+        window._rdate = list(ruleset._rdate)
+        window._exdate = list(ruleset._exdate)
+        last = None
+        for last in window.between(lo, hi, inc=True):
+            pass
+        if last is not None:
+            return last
+        width *= 2
 
 
 class ScheduleFilterMethods(object):
@@ -212,7 +325,7 @@ class Schedule(PrimordialModel, LaunchTimeConfig):
         #
 
         # Find the DTSTART rule or raise an error, its usually the first rule but that is not strictly enforced
-        start_date_rule = re.sub(r'^.*(DTSTART[^\s]+)\s.*$', r'\1', rrule)
+        start_date_rule = re.sub(r'^.*(DTSTART[^\s]+)\s.*$', r'\1', rrule, flags=re.IGNORECASE)
         if not start_date_rule:
             raise ValueError('A DTSTART field needs to be in the rrule')
 
@@ -222,7 +335,7 @@ class Schedule(PrimordialModel, LaunchTimeConfig):
             if 'until=' in rule.lower():
                 # if DTSTART;TZID= is used, coerce "naive" UNTIL values
                 # to the proper UTC date
-                match_until = re.match(r".*?(?P<until>UNTIL\=[0-9]+T[0-9]+)(?P<utcflag>Z?)", rule)
+                match_until = re.match(r".*?(?P<until>UNTIL\=[0-9]+T[0-9]+)(?P<utcflag>Z?)", rule, flags=re.IGNORECASE)
                 if not len(match_until.group('utcflag')):
                     # rule = DTSTART;TZID=America/New_York:20200601T120000 RRULE:...;UNTIL=20200601T170000
 
@@ -242,7 +355,7 @@ class Schedule(PrimordialModel, LaunchTimeConfig):
 
                     # Make a datetime object with tzinfo=<the DTSTART timezone>
                     # localized_until = datetime.datetime(2020, 6, 1, 17, 0, tzinfo=tzfile('/usr/share/zoneinfo/America/New_York'))
-                    localized_until = make_aware(datetime.datetime.strptime(re.sub('^UNTIL=', '', naive_until), "%Y%m%dT%H%M%S"), local_tz)
+                    localized_until = make_aware(datetime.datetime.strptime(re.sub('^UNTIL=', '', naive_until, flags=re.IGNORECASE), "%Y%m%dT%H%M%S"), local_tz)
 
                     # Coerce the datetime to UTC and format it as a string w/ Zulu format
                     # utc_until = UNTIL=20200601T220000Z
@@ -264,6 +377,10 @@ class Schedule(PrimordialModel, LaunchTimeConfig):
 
         _assert_timezone_id_is_valid(rruleset._rrule)
         _assert_timezone_id_is_valid(rruleset._exrule)
+
+        # A rule that can never match would be searched until the year 9999, in every use of the ruleset
+        _mark_never_matching(rruleset._rrule)
+        _mark_never_matching(rruleset._exrule)
 
         # Fast forward is a way for us to limit the number of events in the rruleset
         # If we are fast forwarding and we don't have a count limited rule that is minutely or hourly
@@ -302,7 +419,10 @@ class Schedule(PrimordialModel, LaunchTimeConfig):
         # If we made it this far we should have an end date and can ask the ruleset what the last date is
         # However, if the until/count is before dtstart we will get an IndexError when trying to get [-1]
         try:
-            return ruleset[-1].astimezone(datetime.timezone.utc)
+            last = _last_occurrence_near_end(ruleset)
+            if last is None:
+                last = ruleset[-1]
+            return last.astimezone(datetime.timezone.utc)
         except IndexError:
             return None
 
@@ -325,13 +445,14 @@ class Schedule(PrimordialModel, LaunchTimeConfig):
             next_run_actual = None
 
         self.next_run = next_run_actual
-        # dtstart is the first occurrence of the rule as saved. It is taken from the rule before the fast forward,
-        # because the fast forward moves with the clock and would make dtstart drift to the present.
+        # The rule as saved, before the fast forward: the fast forward moves with the clock, so dtstart taken from it would drift to the
+        # present, and a rule that has ended would have no occurrences left to find its end date.
+        saved_rs = Schedule.rrulestr(self.rrule, fast_forward=False)
         try:
-            self.dtstart = Schedule.rrulestr(self.rrule, fast_forward=False)[0].astimezone(datetime.timezone.utc)
+            self.dtstart = saved_rs[0].astimezone(datetime.timezone.utc)
         except IndexError:
             self.dtstart = None
-        self.dtend = Schedule.get_end_date(future_rs)
+        self.dtend = Schedule.get_end_date(saved_rs)
 
         changed = any(getattr(self, field_name) != starting_values[field_name] for field_name in affects_fields)
         return changed
