@@ -58,3 +58,12 @@ def test_other_characters_are_accepted(post, admin, credentialtype_ssh):
     body = {'name': 'ok', 'description': 'tab\t newline\n emoji \U0001f600 ü', 'user': admin.pk, 'credential_type': credentialtype_ssh.pk}
     body['inputs'] = {'username': 'u', 'password': 'p\U0001f600 x'}
     post(reverse('api:credential_list'), body, admin, expect=201)
+
+
+@pytest.mark.django_db
+def test_an_action_without_a_body_still_works_with_another_content_type(client, admin, project):
+    # `curl -X POST -d ''` sends a form content type, which the API does not parse; an action that needs no body must not care
+    update = project.create_unified_job(_eager_fields={'status': 'pending'})
+    client.force_login(admin)
+    response = client.post(reverse('api:project_update_cancel', kwargs={'pk': update.pk}), data='', content_type='application/x-www-form-urlencoded')
+    assert response.status_code == 202, response.content
