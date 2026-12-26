@@ -112,6 +112,17 @@ class ExternalLoginMixin(SocialAuthMixin):
     # an existing user when LINK_EXISTING_USERS is on? If False, the provider must say email_verified = true.
     EMAIL_TRUSTED = False
 
+    def setting(self, name, default=None):
+        """A secret that could not be decrypted is never returned, not even as an empty value: the login is refused."""
+        from awx.external_auth.backend import unreadable_secrets
+
+        if name in unreadable_secrets(self.database_instance):
+            logger.error(
+                'Login refused: setting %s of login method %s (id %s) can not be decrypted', name, self.database_instance.name, self.database_instance.pk
+            )
+            raise errors.ProviderMisconfigured(self)
+        return super().setting(name, default)
+
     def email_trusted(self):
         """May the email of THIS login be used to find an existing user? Evaluated after the token was validated."""
         return self.EMAIL_TRUSTED

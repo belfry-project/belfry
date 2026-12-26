@@ -8,11 +8,12 @@ class ExternalAuthConfig(AppConfig):
 
     def ready(self):
         from awx.external_auth.permissions import restrict_authenticator_views
-        from awx.external_auth.backend import allow_removing_last_authenticator, only_social_logins
+        from awx.external_auth.backend import allow_removing_last_authenticator, keep_unreadable_secrets, only_social_logins
 
         from awx.external_auth import audit
 
         audit.connect()
         restrict_authenticator_views()
         only_social_logins()
+        keep_unreadable_secrets()
         allow_removing_last_authenticator()
