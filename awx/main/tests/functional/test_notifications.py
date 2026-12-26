@@ -188,7 +188,7 @@ def test_custom_environment_injection(post, user, organization):
             raise ConnectionError()
 
         fake_send.side_effect = _send_side_effect
-        template.send('subject', 'message')
+        template.send('subject', '{"body": "message"}')  # a webhook body has to be JSON
 
 
 def mock_post(*args, **kwargs):
