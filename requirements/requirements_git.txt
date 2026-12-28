@@ -20,10 +20,10 @@
 # renovate: branch=devel
 certifi @ git+https://github.com/ansible/system-certifi.git@5aa52ab91f9d579bfe52b5acf30ca799f1a563d9
 # renovate: branch=devel
-ansible-runner @ git+https://github.com/ansible/ansible-runner.git@fb826c258ea6e74ac2502c70e4ff3014ee443e40
+ansible-runner @ git+https://github.com/ansible/ansible-runner.git@41e5a8535be6b3fb86984e4add2429b99eb929b0
 # renovate: branch=devel
-awx-plugins-core[credentials-github-app] @ git+https://github.com/ansible/awx-plugins.git@9a537a5d9c99bb61d811a94b302d4d6f93ce1f51
+awx-plugins-core[credentials-github-app] @ git+https://github.com/ansible/awx-plugins.git@a8831623df1e54ac2b7101ddc8d5eea0892166f3
 # renovate: branch=devel
-django-ansible-base[feature-flags,jwt-consumer,oauth2_provider,rbac,resource-registry,rest-filters] @ git+https://github.com/ansible/django-ansible-base@4f7889a86d6479217e81d99fc46dadd5ea763432
+django-ansible-base[feature-flags,jwt-consumer,oauth2_provider,rbac,resource-registry,rest-filters] @ git+https://github.com/ansible/django-ansible-base@541a189245991ee4d90e179208da183d8ab2be7c
 # renovate: branch=devel
-awx-plugins-interfaces @ git+https://github.com/ansible/awx_plugins.interfaces.git@c5da08649d4d43e2bcdcd1bfa555464d6d477509
+awx-plugins-interfaces @ git+https://github.com/ansible/awx_plugins.interfaces.git@40bf6cad15e5e76a192b47b4f0a7910caae59bae
