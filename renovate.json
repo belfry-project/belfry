@@ -4,6 +4,15 @@
   "customManagers": [
     {
       "customType": "regex",
+      "description": "Ansible collections from git, pinned to the commit of a release",
+      "managerFilePatterns": ["/^tools/docker-compose/ansible/requirements\\.yml$/"],
+      "matchStrings": [
+        "name: https://github\\.com/(?<depName>[^\\s#]+?)\\.git\\n\\s+type: git\\n\\s+version: (?<currentDigest>[a-f0-9]{40}) +# (?<currentValue>\\S+)"
+      ],
+      "datasourceTemplate": "github-tags"
+    },
+    {
+      "customType": "regex",
       "description": "Git dependencies pinned to a commit, following the branch named in the '# renovate: branch=' comment",
       "managerFilePatterns": ["/^requirements/requirements_git\\.txt$/"],
       "matchStrings": [

@@ -11,11 +11,10 @@ from awx.main.models import Project, SystemJobTemplate, Job
 
 
 @pytest.fixture(scope='session')
-def project_with_requirements(default_org):
+def project_with_requirements(live_tmp_folder, default_org):
     project, _ = Project.objects.get_or_create(
         name='project-with-requirements',
-        scm_url='https://github.com/ansible/test-playbooks.git',
-        scm_branch="with_requirements",
+        scm_url=f'file://{live_tmp_folder}/with_requirements',  # its role comes from a local git folder, not from Galaxy
         scm_type='git',
         organization=default_org,
     )
