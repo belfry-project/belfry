@@ -1,6 +1,16 @@
 ---
+# Collections from git, pinned to the commit of a release, so that the tests do
+# not need galaxy.ansible.com. Renovate updates the commit and the version.
 collections:
   - source: ./awx_collection
     type: dir
-  - flowerysong.hvault
-  - community.docker
+  - name: https://github.com/flowerysong/ansible-flowerysong.hvault.git
+    type: git
+    version: 57c8dfaa4d02ea2442d93f8640bab38fbef90a1a  # v0.3.0
+  - name: https://github.com/ansible-collections/community.docker.git
+    type: git
+    version: 96c41f8afac51d3d5aa8238eea6adae320809ebf  # 5.3.0
+  # needed by community.docker
+  - name: https://github.com/ansible-collections/community.library_inventory_filtering.git
+    type: git
+    version: 85f2ee37cc92f7a824f5a273c5077498f7f69e07  # 1.1.3
