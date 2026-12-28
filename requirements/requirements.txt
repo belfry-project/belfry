@@ -1,6 +1,6 @@
 adal==1.2.7
     # via msrestazure
-aiodns==3.5.0
+aiodns==4.0.4
     # via aiohttp
 aiofiles==24.1.0
     # via opa-python-client
