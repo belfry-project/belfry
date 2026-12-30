@@ -103,7 +103,7 @@ services:
 {% endif %}
   redis_{{ container_postfix }}:
     # renovate: datasource=docker depName=mirror.gcr.io/library/redis
-    image: mirror.gcr.io/library/redis:8.10.3
+    image: mirror.gcr.io/library/redis:8.12.2
     container_name: tools_redis_{{ container_postfix }}
     volumes:
       - "../../redis/redis.conf:/usr/local/etc/redis/redis.conf:Z"
